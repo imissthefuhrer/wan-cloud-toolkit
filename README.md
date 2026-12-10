@@ -2,27 +2,22 @@
 
 Installer and launcher for a pinned ComfyUI/Wan video workflow on a **RunPod NVIDIA GPU pod**. These scripts run inside the rented pod, with persistent storage mounted at `/workspace`.
 
-## Normal startup on the original RunPod template
+## A6000 memory investigation
 
-For an existing installation on the original working template, after authorization:
+For the existing **48GB VRAM / 50GB RAM** machine, see the
+[controlled memory test and queue-idle cleanup procedure](docs/a6000-memory.md).
+Separate 12- and 8-block experimental workflows are prepared; the canonical
+workflow and GUI are unchanged. The existing recorder now captures idle/process
+and container memory as well as per-generation metrics. These experiments and
+native cleanup are **not GPU-validated**; no pod launch or generation is automatic.
 
-1. Confirm the **existing network volume** is attached at `/workspace`. Check its
-   identity, mount, free space, GPU and existing processes before any writes.
-2. If Python 3.11, matching headers or system dependencies are missing, run
-   `./install/apt.sh`. Reuse the existing ComfyUI venv and models; do not rerun
-   bootstrap or reinstall them as a routine startup step.
-3. From the toolkit checkout, run `./start.sh --full` directly in a named tmux
-   session. It performs one complete installation/model-presence verification,
-   including the diffusers import check, before supervised startup. Do not run a
-   separate full verification immediately beforehand.
+## Persistent installation and startup
 
-Export `COMFY_DIR=/workspace/ComfyUI` and `COMFY_PORT=8888` when setting them
-explicitly. Console logs/status and automatic performance reports remain under
-`/workspace/wan-cloud-logs`. The default startup deadline is **300 seconds**;
-export `COMFY_START_TIMEOUT` to override it (maximum 600). After successful
-API/node readiness, use the existing SSH connection helper below for browser
-access on port 8888. Model integrity and GPU generation authorization requirements
-still apply; startup verification does not hash model files or generate video.
+The previous EU-SE-1 volume was deleted. A fresh network volume and first-time installation are required. After the operator chooses a compatible pod and volume, the toolkit operator must verify the actual mount identity and capacity, inspect the template and GPU, then run `./bootstrap.sh --with-models` in a logged tmux session only when authorized. The scripts never create cloud resources.
+
+Python 3.11 from Astral uv's Python Build Standalone is stored in `/workspace/wan-python`; uv is in `/workspace/wan-tools`. ComfyUI, its venv, models and outputs live under `/workspace/ComfyUI`; caches use `/workspace/wan-cache`, and logs use `/workspace/wan-cloud-logs`. Keep the toolkit checkout and workflows on the volume too. The venv must retain the same absolute paths. Native libraries (including glibc), NVIDIA driver, `cc`, `c++`, `make`, `ldd`, `ffmpeg`, and CUDA runtime/compiler libraries for CuPy remain requirements of a compatible template; persistent Python does not make the OS portable. Installation verifies interpreter headers; actual compiled nodes and GPU execution still require testing on the chosen template.
+
+For later starts, verify the volume identity, capacity, GPU and existing processes, then run `./start.sh` in named tmux. Startup checks the mount, interpreter origin and CUDA, then supervises ComfyUI and checks its API and workflow nodes. It does not run the full installer verification or hash models. `--full` is retained as an alias for startup; use `./install/verify.sh` explicitly for maintenance. Browser access requires the existing checked SSH tunnel. Startup under three minutes is a target, not yet measured.
 
 ## A100 stabilization baseline
 
@@ -54,77 +49,15 @@ Both model-loader compile inputs remain disconnected. This longer setting has
 not yet been validated on a GPU and will require more generation time and may
 use more memory than the previously reported 4-second run.
 
-`python3.11-dev` is required even with optional compilation disabled: Python
-extension helpers used by Torch/Triton or custom nodes can still need `Python.h`
-and `pyconfig.h`. The apt installer supplies it, including when Python 3.11
-already exists. Preflight checks the **active interpreter's sysconfig include
-paths**, both before setup and from the ComfyUI venv. For a custom `/usr/local`
-Python, Ubuntu's headers may not match; supply matching interpreter headers
-instead of replacing the venv or changing Torch. These presence checks do not
-prove that the compiler/toolchain works on the next template.
+The managed Python must provide matching `Python.h` and `pyconfig.h`; the header check uses the active interpreter's sysconfig paths. Header presence alone does not prove compiler or GPU compatibility.
 
 The successful pod's full environment and final workflow were not exported, so
 this is a conservative reconstruction from the reported fixes. **One final GPU
 validation is still required next session**; no new GPU generation was run here.
 
-## Preserve and restore the existing network volume
+## Restore a persistent installation
 
-These are instructions for a future, separately authorized session. No pod or
-storage action is performed by the toolkit or local tests.
-
-1. Before ending a paid session, stop submitting jobs, wait for outputs to finish,
-   and preserve outputs, logs, workflow, and dependency snapshot on the actual
-   network volume under `/workspace`. Verify the volume ID and mount, not just
-   the presence of a directory named `/workspace`. Record the template, volume
-   data center, GPU, and revision. Close ComfyUI cleanly and flush writes.
-2. In the RunPod console, the operator may terminate **only the pod**, retaining
-   the existing 100GB **network volume**. Never delete the network volume or
-   request storage cleanup. A pod's local volume disk is different and is lost
-   on termination; data outside the network mount also cannot be assumed safe.
-   Network-volume storage billing continues independently of compute.
-3. For the next authorized rental, select that same existing volume in its data
-   center at pod creation and verify that it is mounted at `/workspace` before
-   running installers. Do not initialize/format the mount or create another copy
-   of the models. RunPod documents network volumes as independent of pod lifetime
-   and attachable at deployment: [network-volume documentation](https://docs.runpod.io/storage/network-volumes).
-4. Check `findmnt -T /workspace`, `df -h /workspace`, and `df -i /workspace`, then
-   inspect `/workspace/ComfyUI`, model files, outputs, Git status, and the saved
-   dependency snapshot. Keep one writer/installer per installation. The 100GB
-   capacity is finite; retained corrupt downloads and outputs also consume space.
-5. New pods may need OS packages and Python headers again because the container
-   layer was ephemeral. After authorization, run `install/apt.sh` and
-   `install/python.sh` if needed. Check that the existing venv interpreter still
-   works with the new template; do not delete it or reinstall ComfyUI as a shortcut.
-6. If the installation already matches v0.3.46 and the protected pins, skip
-   bootstrap and unnecessary downloads. Run `./start.sh --full` directly in tmux;
-   it performs the full verification once before launching, so no separate full
-   verification is needed immediately before it. If the old ComfyUI commit
-   remains, review tracked edits and authorize the targeted `install/comfyui.sh` revision update. It
-   reuses the existing checkout/venv and does not download workflow models.
-   Preserve and review local changes rather than resetting or cleaning them.
-7. A rerun of default bootstrap also reuses verified files; `--with-models` is
-   only needed for missing or invalid assets. The download helper hashes existing
-   files against authoritative metadata and resumes `.part` transfers. This
-   requires metadata access and disk reads but does not redownload valid models.
-   Models, URLs, checkpoint paths, and checksum enforcement are unchanged.
-8. Load the updated repository workflow, not a stale browser-saved graph. Confirm
-   both compile inputs are disconnected. Start `./start.sh --full` in tmux,
-   inspect logs and registered nodes, then use the current pod's SSH details
-   with the local connection helper. Ports remain 8888 for ComfyUI and 7777 for
-   code-server. Generate only after the separate preflight/authorization step.
-
-### Cleanup safety
-
-No script formats or recursively removes `/workspace`, model folders, outputs,
-or an existing venv. Installers now refuse tracked Git edits before checkout;
-untracked user files remain in place, and Git refuses conflicting untracked
-overwrites. There is no forced reset/clean or automatic deletion of user data.
-Invalid/duplicate model transfers are moved to unique
-`.wan-download-quarantine.*` directories beside the download, rather than
-deleted. They are never accepted as valid models. Their manual cleanup requires
-explicit operator review/approval and is not part of bootstrap or resume.
-The only recursive shell cleanup removes the newly created temporary Python
-venv probe directory owned by that invocation, not the installed environment.
+Keep the network volume and attach it at `/workspace` on a compatible pod. Verify its identity, mount, free space, existing processes and checkout before writes. Reuse the existing interpreter, venv, models and outputs. Missing OS libraries or compiler tools are template prerequisites; diagnose them before any repair. Do not rebuild or delete an installation as a startup shortcut. Download verification preserves incomplete transfers and quarantines invalid files.
 
 ### Minimum GPU validation next session
 
@@ -144,10 +77,10 @@ venv probe directory owned by that invocation, not the installed environment.
 
 ## Pod requirements
 
-- Ubuntu with root access or sudo. Ubuntu 22.04/24.04 are supported for automatic Python 3.11 provisioning.
+- A compatible Ubuntu template with required OS libraries, compiler, and root access or sudo for initial OS setup.
 - An NVIDIA GPU and driver compatible with the pinned PyTorch 2.4.1 CUDA 12.4 wheels. This stack predates Blackwell; choose compatible hardware rather than assuming every RunPod GPU is supported.
 - Sufficient persistent disk and VRAM for the 14B workflow, its two diffusion models, text encoder, LoRAs, and dependencies. Check actual model sizes before renting storage.
-- HTTPS access to Ubuntu package servers, GitHub, PyPI, `download.pytorch.org`, Hugging Face, and its redirected artifact hosts. If Python 3.11 is absent from the configured Ubuntu repositories, setup adds the signed Deadsnakes PPA on Ubuntu 22.04/24.04. A template-provided Python 3.11 with venv/ensurepip support is reused.
+- HTTPS access to Ubuntu package servers, GitHub, PyPI, `download.pytorch.org`, Hugging Face, and its redirected artifact hosts. uv obtains a managed Python build over HTTPS.
 
 ## Install and start
 
@@ -224,9 +157,10 @@ HTTP checks bypass proxy environment variables and stay on IPv4 loopback.
 
 `start.sh` refuses an occupied port or a detected existing ComfyUI process for
 the same installation. It never kills an unrelated service. The selected
-installation verification runs once and includes the diffusers import check;
-`--full` also requires the workflow model files. After verification the launcher
-supervises its own ComfyUI process, streams output,
+startup checks the persistent Python environment, required template tools and GPU.
+Neither `--full` nor default startup runs full installation verification; use
+`./install/verify.sh` for a deliberate maintenance check, including model presence
+and the diffusers import. The launcher supervises its own ComfyUI process, streams output,
 and retains a private startup log plus an exit/readiness status file under
 `/workspace/wan-cloud-logs`. Keep running it inside tmux. Set `COMFY_LOG_DIR` to
 another confirmed persistent location when necessary.

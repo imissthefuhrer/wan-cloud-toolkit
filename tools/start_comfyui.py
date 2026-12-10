@@ -51,8 +51,9 @@ def supervise(directory, port, timeout, log_dir):
     if diagnostics:
         try:
             interval = float(os.environ.get("COMFY_PERFORMANCE_INTERVAL", "5"))
-            if not 2 <= interval <= 300:
-                raise ValueError("interval must be between 2 and 300 seconds")
+            memory_interval = float(os.environ.get("COMFY_MEMORY_INTERVAL", "1"))
+            if not .5 <= interval <= 300 or not .1 <= memory_interval <= 300:
+                raise ValueError("GPU interval must be 0.5–300 seconds; memory interval must be 0.1–300 seconds")
             sender, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
             sender.setblocking(False)
             root = Path(log_dir) / "performance"
@@ -62,6 +63,7 @@ def supervise(directory, port, timeout, log_dir):
             monitor_command = [sys.executable, str(Path(__file__).with_name("performance.py")), "monitor",
                                "--root", str(root), "--console", filename, "--session", Path(filename).name,
                                "--fd", str(receiver.fileno()), "--interval", str(interval),
+                               "--memory-interval", str(memory_interval),
                                "--directory", str(directory), "--port", str(port)]
             monitor = subprocess.Popen(monitor_command, pass_fds=(receiver.fileno(),),
                                        stdout=monitor_log, stderr=monitor_log)

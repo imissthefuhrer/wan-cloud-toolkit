@@ -137,17 +137,24 @@ class Recording(unittest.TestCase):
 
     def test_incomplete_history_does_not_claim_success(self):
         self.start()
-        with patch.object(perf, 'api_get', return_value={}):
-            perf.observe_api(self.r, {'queue_running': [], 'queue_pending': []}, 8888)
+        queue = {'queue_running': [], 'queue_pending': []}
+        with patch.object(perf, 'api_get', side_effect=[queue, {}]):
+            observation = perf.poll_api(8888, self.r.active['prompt_id'])
+        perf.observe_api(self.r, *observation)
+        perf.observe_api(self.r, queue, 'previous-prompt', {'status': {'completed': True}})
         self.assertEqual(self.r.active['status'], 'running')
         self.assertEqual(self.reports(), [])
 
     def test_queue_discovery_and_history_failure_recovery(self):
         queue = {'queue_running': [[0, 'late', graph(), {}, []]], 'queue_pending': [[1, 'pending', {}, {}, []]]}
-        perf.observe_api(self.r, queue, 8888)
+        perf.observe_api(self.r, queue, None, None)
         self.assertIn('incomplete', self.r.active['coverage'][0])
-        with patch.object(perf, 'api_get', return_value={'late': {'status': {'status_str': 'error', 'completed': False, 'messages': [['execution_interrupted', {}]]}}}):
-            perf.observe_api(self.r, {'queue_running': [], 'queue_pending': []}, 8888)
+        empty = {'queue_running': [], 'queue_pending': []}
+        history = {'late': {'status': {'status_str': 'error', 'completed': False, 'messages': [['execution_interrupted', {}]]}}}
+        with patch.object(perf, 'api_get', side_effect=[empty, OSError('test timeout'), empty, history]):
+            perf.observe_api(self.r, *perf.poll_api(8888, 'late'))
+            self.assertIn('prompt history unavailable or response exceeded limit', self.r.active['coverage'])
+            perf.observe_api(self.r, *perf.poll_api(8888, 'late'))
         self.assertEqual(self.reports()[0]['status'], 'interrupted')
         queue_log = next(self.root.glob('*.queue.jsonl')).read_text()
         self.assertIn('pending', queue_log)

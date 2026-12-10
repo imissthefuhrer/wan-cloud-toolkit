@@ -190,14 +190,18 @@ class EntryPoints(unittest.TestCase):
             'import os,sys\nwith open(os.environ["CALL_LOG"],"a") as f: f.write("supervisor " + " ".join(sys.argv[1:]) + "\\n")\n')
         self.log = self.root / "calls"
         self.comfy = self.root / "ComfyUI"
-        self.env = {**os.environ, "COMFY_DIR": str(self.comfy), "CALL_LOG": str(self.log)}
+        self.env = {**os.environ, "COMFY_DIR": str(self.comfy), "CALL_LOG": str(self.log),
+                    "PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"]}
+        executable(self.root / "bin/ffmpeg", "#!/bin/bash\nexit 0\n")
+        executable(self.root / "bin/ldd", '#!/bin/bash\nprintf "libc.so => /lib/libc.so\\n"\n')
+        executable(self.root / "bin/findmnt", '#!/bin/bash\nexit "${MOUNT_EXIT:-0}"\n')
         for script in ("bootstrap.sh", "start.sh"):
             shutil.copy(ROOT / script, self.root / script)
         for script in ("apt", "python", "comfyui", "models", "nodes", "verify"):
             executable(self.root / f"install/{script}.sh",
                        f'#!/bin/bash\nprintf "%s\\n" "{script} $*" >> "$CALL_LOG"\n')
         executable(self.comfy / "venv/bin/python",
-                   '#!/bin/bash\nprintf "%s\\n" "python $*" >> "$CALL_LOG"\n')
+                   '#!/bin/bash\nprintf "%s\\n" "python $*" >> "$CALL_LOG"\nif [[ $1 == *check_persistent_python.py ]]; then exit "${PYTHON_CHECK_EXIT:-0}"; fi\nif [[ $1 == -c ]]; then exit "${GPU_CHECK_EXIT:-0}"; fi\n')
 
     def run_script(self, script, *args):
         return subprocess.run(["bash", str(self.root / script), *args], env=self.env,
@@ -218,32 +222,48 @@ class EntryPoints(unittest.TestCase):
                            script.index('"$SCRIPT_DIR/install/models.sh"'))
 
     def test_start_modes(self):
-        for args, verification in [((), "verify --basic"), (("--full",), "verify ")]:
+        for args in [(), ("--full",)]:
             with self.subTest(args=args):
                 self.log.unlink(missing_ok=True)
-                self.assertEqual(self.run_script("start.sh", *args).returncode, 0)
+                result = self.run_script("start.sh", *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
                 calls = self.log.read_text().splitlines()
-                self.assertIn("--port 8888 --preflight", calls[0])
-                self.assertEqual(calls[1], verification)
-                self.assertIn("--port 8888 --timeout 300", calls[2])
-                self.assertEqual(len(calls), 3)
-                self.assertEqual(sum(line.startswith("verify ") for line in calls), 1)
-                self.assertNotIn("check_diffusers.py", "\n".join(calls))
+                self.assertEqual(len(calls), 4)
+                self.assertIn("check_persistent_python.py /workspace/wan-python --venv", calls[0])
+                self.assertIn("torch.cuda.is_available", calls[1])
+                self.assertIn("--port 8888 --preflight", calls[2])
+                self.assertIn("--port 8888 --timeout 300", calls[3])
+                self.assertFalse(any(line.startswith(("apt ", "verify ", "comfyui ", "nodes ", "models ")) for line in calls))
+                self.assertNotIn("pip install", "\n".join(calls))
 
-    def test_start_timeout_override_and_single_diffusers_check(self):
+    def test_start_timeout_override(self):
         self.env["COMFY_START_TIMEOUT"] = "420"
         self.assertEqual(self.run_script("start.sh", "--full").returncode, 0)
-        calls = self.log.read_text().splitlines()
-        self.assertIn("--timeout 420", calls[-1])
-        self.assertEqual(calls[1], "verify ")
-        verification = (ROOT / "install/verify.sh").read_text()
-        self.assertEqual(verification.count('"$SCRIPT_DIR/../tools/check_diffusers.py"'), 1)
+        self.assertIn("--timeout 420", self.log.read_text().splitlines()[-1])
 
-    def test_verification_failure_prevents_start(self):
-        executable(self.root / "install/verify.sh", "#!/bin/bash\nexit 9\n")
+    def test_persistent_python_failure_prevents_start(self):
+        self.env["PYTHON_CHECK_EXIT"] = "9"
         self.assertEqual(self.run_script("start.sh").returncode, 9)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_unavailable_gpu_prevents_supervisor(self):
+        self.env["GPU_CHECK_EXIT"] = "8"
+        self.assertEqual(self.run_script("start.sh").returncode, 8)
         calls = self.log.read_text().splitlines()
-        self.assertEqual(len(calls), 1)  # Port/process preflight only; no startup.
+        self.assertEqual(len(calls), 2)
+        self.assertIn("torch.cuda.is_available", calls[-1])
+
+    def test_missing_native_library_prevents_start(self):
+        executable(self.root / "bin/ldd", '#!/bin/bash\nprintf "libexample.so => not found\\n"\n')
+        result = self.run_script("start.sh")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("libexample.so", result.stdout)
+        self.assertFalse(self.log.exists())
+
+    def test_missing_mount_prevents_start(self):
+        self.env["MOUNT_EXIT"] = "1"
+        self.assertNotEqual(self.run_script("start.sh").returncode, 0)
+        self.assertFalse(self.log.exists())
 
     def test_unknown_start_option_rejected(self):
         self.assertNotEqual(self.run_script("start.sh", "--unknown").returncode, 0)

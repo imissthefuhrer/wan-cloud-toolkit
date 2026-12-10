@@ -8,18 +8,21 @@ source "$SCRIPT_DIR/lib/common.sh"
 COMFY_DIR="${COMFY_DIR:-/workspace/ComfyUI}"
 PORT="${COMFY_PORT:-8888}"
 
-# Model downloads are optional for launching the UI. Use --full to require
-# all Wan workflow assets before starting.
-VERIFY_ARGS=(--basic)
 case "${1:-}" in
-    "") ;;
-    --full) VERIFY_ARGS=() ;;
+    ""|--full) ;;
     *) log_error "Usage: $0 [--full]"; exit 1 ;;
 esac
-if [[ $# -gt 1 ]]; then
-    log_error "Usage: $0 [--full]"
+if [[ $# -gt 1 ]]; then log_error "Usage: $0 [--full]"; exit 1; fi
+if ! findmnt -rn -M /workspace >/dev/null; then
+    log_error "No filesystem mounted at /workspace; verify the network volume."
     exit 1
 fi
+export XDG_CACHE_HOME=/workspace/wan-cache
+export TORCH_HOME=/workspace/wan-cache/torch
+export HF_HOME=/workspace/wan-cache/huggingface
+export TRITON_CACHE_DIR=/workspace/wan-cache/triton
+export CUPY_CACHE_DIR=/workspace/wan-cache/cupy
+export CUDA_CACHE_PATH=/workspace/wan-cache/cuda
 
 banner
 
@@ -45,15 +48,20 @@ fi
 # Installation verification
 ########################################
 
-python3 "$SCRIPT_DIR/tools/start_comfyui.py" --directory "$COMFY_DIR" --port "$PORT" --preflight
-
-log_info "Running installation verification..."
-echo
-
-"$SCRIPT_DIR/install/verify.sh" "${VERIFY_ARGS[@]}"
-
-echo
-log_success "Environment verification passed."
+for command in cc c++ make ffmpeg ldd; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+        log_error "Required template tool missing: $command"
+        exit 1
+    fi
+done
+NATIVE_LIBS=$(ldd "$(readlink -f "$PYTHON")")
+if [[ "$NATIVE_LIBS" == *"not found"* ]]; then
+    log_error "Python native library missing: $NATIVE_LIBS"
+    exit 1
+fi
+"$PYTHON" "$SCRIPT_DIR/tools/check_persistent_python.py" /workspace/wan-python --venv
+"$PYTHON" -c 'import ssl, sqlite3, ctypes, bz2, lzma, zlib; import torch; assert torch.cuda.is_available(), "PyTorch cannot access an NVIDIA GPU"; print("GPU:", torch.cuda.get_device_name(0))'
+"$PYTHON" "$SCRIPT_DIR/tools/start_comfyui.py" --directory "$COMFY_DIR" --port "$PORT" --preflight
 
 ########################################
 # Start ComfyUI
@@ -66,7 +74,7 @@ log_info "Listening on:      0.0.0.0:${PORT}"
 log_info "RunPod proxy port: ${PORT}"
 echo
 
-exec python3 "$SCRIPT_DIR/tools/start_comfyui.py" \
+exec "$PYTHON" "$SCRIPT_DIR/tools/start_comfyui.py" \
     --directory "$COMFY_DIR" --port "$PORT" \
     --timeout "${COMFY_START_TIMEOUT:-300}" \
     --log-dir "${COMFY_LOG_DIR:-/workspace/wan-cloud-logs}"

@@ -26,6 +26,18 @@ for arg in "$@"; do
     esac
 done
 
+if ! findmnt -rn -M /workspace >/dev/null; then
+    log_error "No filesystem mounted at /workspace; attach and verify the network volume first."
+    exit 1
+fi
+export XDG_CACHE_HOME=/workspace/wan-cache
+export PIP_CACHE_DIR=/workspace/wan-cache/pip
+export TORCH_HOME=/workspace/wan-cache/torch
+export HF_HOME=/workspace/wan-cache/huggingface
+export TRITON_CACHE_DIR=/workspace/wan-cache/triton
+export CUPY_CACHE_DIR=/workspace/wan-cache/cupy
+export CUDA_CACHE_PATH=/workspace/wan-cache/cuda
+
 banner
 
 log_info "WAN Cloud Toolkit bootstrap starting..."

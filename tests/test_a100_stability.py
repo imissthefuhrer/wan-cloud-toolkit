@@ -88,7 +88,7 @@ class Headers(unittest.TestCase):
         headers.check()
 
     def test_missing_headers_give_actionable_error(self):
-        with self.assertRaisesRegex(RuntimeError, "python3.11-dev.*sysconfig include paths"):
+        with self.assertRaisesRegex(RuntimeError, "persistent interpreter installation.*sysconfig include paths"):
             headers.check()
 
     def test_python_h_alone_is_insufficient(self):
@@ -114,30 +114,22 @@ class Installation(unittest.TestCase):
             self.assertNotIn("0.3.45", text)
         self.assertIn("from comfy.latent_formats import Wan22", (ROOT / "install/verify.sh").read_text())
 
-    def test_header_checks_cover_system_and_active_venv(self):
+    def test_header_checks_cover_managed_python_and_active_venv(self):
         for file in ("install/python.sh", "install/comfyui.sh", "install/verify.sh"):
-            self.assertIn("tools/check_python_headers.py", (ROOT / file).read_text())
-        text = (ROOT / "install/apt.sh").read_text()
-        self.assertIn("for package in python3.11 python3.11-venv python3.11-dev;", text)
-        self.assertIn("apt-get install -y python3.11 python3.11-venv python3.11-dev", text)
+            text = (ROOT / file).read_text()
+            self.assertIn("tools/check_python_headers.py", text)
+            self.assertIn("tools/check_persistent_python.py", text)
+        self.assertIn('--venv --headers', (ROOT / "install/comfyui.sh").read_text())
+        self.assertIn('python install --no-bin 3.11', (ROOT / "install/python.sh").read_text())
 
-    def test_dev_package_installed_even_when_python_already_works(self):
-        # Execute only the prerequisite decision block with shell command mocks.
-        block = (ROOT / "install/apt.sh").read_text().split("# Ubuntu's default python3", 1)[1]
-        block = block[block.index("if ! command"):block.index('log_success "System packages complete."')]
-        prefix = '''set -euo pipefail
-APT_PREFIX=(record)
-python3.11() { return 0; }
-dpkg-query() { if [[ "$PRESENT" == yes ]]; then printf 'install ok installed'; else return 1; fi; }
-apt-cache() { printf 'Candidate: 1\\n'; }
-record() { printf '%s\\n' "$*"; }
-'''
-        missing = subprocess.run(["bash", "-c", prefix + block], env={**os.environ, "PRESENT": "no"}, capture_output=True, text=True)
-        self.assertEqual(missing.returncode, 0, missing.stderr)
-        self.assertIn("apt-get install -y python3.11 python3.11-venv python3.11-dev", missing.stdout)
-        present = subprocess.run(["bash", "-c", prefix + block], env={**os.environ, "PRESENT": "yes"}, capture_output=True, text=True)
-        self.assertEqual(present.returncode, 0, present.stderr)
-        self.assertEqual(present.stdout, "")
+    def test_system_python_packages_are_not_required_for_managed_python(self):
+        apt = (ROOT / "install/apt.sh").read_text()
+        self.assertNotIn('apt-get install -y python3.11', apt)
+        self.assertIn('build-essential', apt)
+        installer = (ROOT / "install/python.sh").read_text()
+        self.assertIn('UV_PYTHON_INSTALL_DIR=/workspace/wan-python', installer)
+        self.assertIn('import ssl, sqlite3, ctypes, bz2, lzma, zlib', installer)
+        self.assertIn('ldd ', installer)
 
     def test_protected_pins_unchanged(self):
         text = (ROOT / "install/comfyui.sh").read_text()

@@ -19,7 +19,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+
+from memory_diagnostics import memory_sample, summarize_samples
 
 EVENTS = {'execution_start', 'execution_cached', 'executing', 'execution_success',
           'execution_error', 'execution_interrupted', 'progress'}
@@ -229,8 +232,8 @@ def pcie_samples():
     return result
 
 
-def sample(pid):
-    result = {'utc': stamp(), 'monotonic': time.monotonic(), 'gpus': [], 'pcie_throughput': 'not_observed (not exposed by portable query-gpu interface)'}
+def sample(pid, include_memory=True):
+    result = {'utc': stamp(), 'monotonic': time.monotonic(), 'kind': 'gpu', 'gpus': [], 'pcie_throughput': 'not_observed (not exposed by portable query-gpu interface)'}
     try:
         cmd = ['nvidia-smi', '--query-gpu=' + ','.join(GPU_FIELDS), '--format=csv,noheader,nounits']
         run = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
@@ -246,15 +249,8 @@ def sample(pid):
     except (OSError, subprocess.TimeoutExpired):
         result['gpu_status'] = 'unavailable'
     result['pcie_throughput'] = pcie_samples() or 'not_observed (NVML unsupported/unavailable)'
-    try:
-        mem = dict((line.split(':')[0], int(line.split()[1])) for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith(('MemTotal:', 'MemAvailable:')))
-        result['ram_available_kib'] = mem['MemAvailable']
-        result['ram_used_kib'] = mem['MemTotal'] - mem['MemAvailable']
-        for line in Path(f'/proc/{int(pid)}/status').read_text().splitlines():
-            if line.startswith('VmRSS:'):
-                result['comfy_rss_kib'] = int(line.split()[1])
-    except (OSError, ValueError, KeyError):
-        pass
+    if include_memory:
+        result.update(memory_sample(pid))
     return result
 
 
@@ -279,6 +275,7 @@ class Recorder:
         self.queued_at = {}
         self.last_sequence = None
         self.recovery_peaks = {}
+        self.low_disk_warning = False
         self.offset = Path(console).stat().st_size if Path(console).exists() else 0
         # Recover unfinished journals; completed reports are immutable.
         for journal in self.root.glob('*/events.jsonl'):
@@ -427,15 +424,24 @@ class Recorder:
             pass
 
     def sampled(self, value):
-        if not self.active:
-            return
         stats = os.statvfs(self.root)
         if stats.f_bavail * stats.f_frsize < 100 * 1024 * 1024:
             note = 'sampling paused: less than 100 MiB free; no historical files removed'
-            if note not in self.active['coverage']:
+            if self.active and note not in self.active['coverage']:
                 self.active['coverage'].append(note)
+            if not self.low_disk_warning:
                 warn(note)
+                self.low_disk_warning = True
             return
+        self.low_disk_warning = False
+        # Always retain startup/idle observations; per-job files alone miss retention.
+        session_sample = {**value, 'prompt_id': value.get('observation_prompt_id', self.active['prompt_id'] if self.active else None),
+                          'node_id': value.get('observation_node_id', self.node['node_id'] if self.node else None)}
+        private_append(self.root / (self.session + '.memory.jsonl'), json.dumps(session_sample) + '\n')
+        if not self.active:
+            return
+        if 'observation_prompt_id' in value and value['observation_prompt_id'] != self.active['prompt_id']:
+            return  # A slow query from startup/the previous job is session evidence only.
         private_append(Path(self.active['directory']) / 'samples.jsonl', json.dumps(value) + '\n')
         self.update_peaks(value)
 
@@ -458,6 +464,7 @@ class Recorder:
             return
         self.console_lines()
         report = self.active
+        report['memory'] = summarize_samples(Path(report['directory']) / 'samples.jsonl')
         report.update(status=status, ended_utc=event.get('utc', stamp()) if event else stamp(), wall_seconds=(max(0, now - report['start_monotonic']) if now is not None else None))
         if event and event.get('exception_type'):
             report['exception_type'] = event['exception_type']
@@ -490,6 +497,7 @@ def markdown(report):
               f"Expected duration: {settings.get('expected_duration_seconds', 'unknown')} s; actual output duration: {settings['output_duration_seconds']}.", '',
               f"Input identifiers: {report.get('input_images', 'not_observed')}", '',
               f"Sampled device VRAM peaks (MiB): {report['sampled_peak_vram_mib']}", '',
+              f"Memory summary: {json.dumps(report.get('memory', {}))}", '',
               '| Node | Phase | Settings |', '|---|---|---|']
     for nid, node in settings['nodes'].items():
         if node['type'] in {'WanVideoSampler', 'WanVideoModelLoader', 'WanVideoBlockSwap'}:
@@ -505,8 +513,21 @@ def markdown(report):
     return '\n'.join(lines) + '\n'
 
 
-def observe_api(recorder, queue, port):
-    """Bounded queue snapshot and one prompt-specific history request; no /history dump."""
+def poll_api(port, prompt_id):
+    """Read the queue and, if needed, one prompt's history in the same worker."""
+    queue = api_get(port, '/queue')
+    history = None
+    if prompt_id and not any(item[1] == prompt_id for item in queue.get('queue_running', [])[:1]):
+        try:
+            history = api_get(port, '/history/' + urllib.parse.quote(str(prompt_id), safe='')).get(prompt_id, {})
+        except (OSError, ValueError, urllib.error.URLError):
+            # None distinguishes an unavailable response from empty history.
+            pass
+        return queue, prompt_id, history
+    return queue, None, None
+
+
+def observe_api(recorder, queue, history_prompt, history):
     running = queue.get('queue_running', [])[:1]
     pending = queue.get('queue_pending', [])[:128]
     ids = [str(item[1]) for item in pending if len(item) > 1]
@@ -518,24 +539,21 @@ def observe_api(recorder, queue, port):
         item = running[0]
         recorder.event({'type': 'execution_start', 'prompt_id': item[1], 'utc': stamp(), 'monotonic': time.monotonic(),
                         'graph': safe_graph(item[2]), 'coverage': ['discovered via queue; start/stage coverage incomplete']})
-    if recorder.pending_terminal:
+    if (recorder.pending_terminal or not recorder.active
+            or history_prompt != recorder.active['prompt_id']):
         return
-    if recorder.active and not any(item[1] == recorder.active['prompt_id'] for item in running):
-        pid = recorder.active['prompt_id']
-        try:
-            history = api_get(port, '/history/' + urllib.parse.quote(str(pid), safe='')).get(pid, {})
-        except (OSError, ValueError, urllib.error.URLError):
-            note = 'prompt history unavailable or response exceeded limit'
-            if note not in recorder.active['coverage']:
-                recorder.active['coverage'].append(note)
-                warn(note)
-            return
-        status = history.get('status', {})
-        if status.get('completed') or status.get('status_str') == 'error':
-            recorder.active['coverage'].append('terminal result recovered from history; duration includes observation delay')
-            messages = status.get('messages', [])
-            interrupted = any(m[0] == 'execution_interrupted' for m in messages)
-            recorder.finish('interrupted' if interrupted else ('success' if status.get('status_str') == 'success' else 'failed'), time.monotonic())
+    if history is None:
+        note = 'prompt history unavailable or response exceeded limit'
+        if note not in recorder.active['coverage']:
+            recorder.active['coverage'].append(note)
+            warn(note)
+        return
+    status = history.get('status', {})
+    if status.get('completed') or status.get('status_str') == 'error':
+        recorder.active['coverage'].append('terminal result recovered from history; duration includes observation delay')
+        messages = status.get('messages', [])
+        interrupted = any(m[0] == 'execution_interrupted' for m in messages)
+        recorder.finish('interrupted' if interrupted else ('success' if status.get('status_str') == 'success' else 'failed'), time.monotonic())
 
 
 def monitor(args):
@@ -544,42 +562,65 @@ def monitor(args):
     next_api = 0
     expected_parent = os.getppid()
     next_sample = 0
+    next_memory = 0
     pid = args.pid
-    while True:
-        ready, _, _ = select.select([sock], [], [], .5)
-        if ready:
-            raw = sock.recv(65536)
-            event = json.loads(raw)
-            if event['type'] == 'shutdown':
+    gpu_future = queue_future = None
+    gpu_prompt = None
+    gpu_node = None
+    # Slow NVIDIA queries and startup HTTP timeouts must not block RAM sampling.
+    # Recorder writes/events stay on this thread; workers return observations only.
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        while True:
+            delay = max(0, min(.25, next_memory - time.monotonic()))
+            ready, _, _ = select.select([sock], [], [], delay)
+            if ready:
+                raw = sock.recv(65536)
+                event = json.loads(raw)
+                if event['type'] == 'shutdown':
+                    recorder.finish_pending()
+                    recorder.finish('incomplete (ComfyUI exited without terminal event)')
+                    return
+                if event['type'] == 'pid':
+                    pid = event['pid']
+                else:
+                    recorder.event(event, defer=True)
+            recorder.console_lines()
+            if recorder.pending_terminal and (time.monotonic() >= recorder.pending_terminal[3] or 'comfy_reported_execution_seconds' in recorder.active):
                 recorder.finish_pending()
-                recorder.finish('incomplete (ComfyUI exited without terminal event)')
+            if queue_future is not None and queue_future.done():
+                try:
+                    observation = queue_future.result()
+                except (OSError, ValueError, urllib.error.URLError):
+                    if recorder.active and 'queue API unavailable' not in recorder.active['coverage']:
+                        recorder.active['coverage'].append('queue API unavailable')
+                        warn('queue API unavailable; event recording continues')
+                else:
+                    observe_api(recorder, *observation)
+                queue_future = None
+            if queue_future is None and time.monotonic() >= next_api:
+                prompt_id = recorder.active['prompt_id'] if recorder.active else None
+                queue_future = workers.submit(poll_api, args.port, prompt_id)
+                next_api = time.monotonic() + 5
+            if time.monotonic() >= next_memory:
+                recorder.sampled({'utc': stamp(), 'monotonic': time.monotonic(), 'kind': 'memory', **memory_sample(pid)})
+                next_memory = time.monotonic() + args.memory_interval
+            if gpu_future is not None and gpu_future.done():
+                value = gpu_future.result()
+                # Timestamp is query start, not delivery; preserve ordering evidence.
+                value['received_monotonic'] = time.monotonic()
+                value['observation_prompt_id'] = gpu_prompt
+                value['observation_node_id'] = gpu_node
+                recorder.sampled(value)
+                gpu_future = None
+                next_sample = time.monotonic() + args.interval
+            if gpu_future is None and time.monotonic() >= next_sample:
+                gpu_prompt = recorder.active['prompt_id'] if recorder.active else None
+                gpu_node = recorder.node['node_id'] if recorder.node else None
+                gpu_future = workers.submit(sample, pid, False)
+            if os.getppid() != expected_parent or os.getppid() == 1:
+                recorder.finish_pending()
+                recorder.finish('incomplete (supervisor disappeared)')
                 return
-            if event['type'] == 'pid':
-                pid = event['pid']
-            else:
-                recorder.event(event, defer=True)
-        recorder.console_lines()
-        if recorder.pending_terminal and (time.monotonic() >= recorder.pending_terminal[3] or 'comfy_reported_execution_seconds' in recorder.active):
-            recorder.finish_pending()
-        if time.monotonic() >= next_api:
-            next_api = time.monotonic() + 5
-            try:
-                queue = api_get(args.port, '/queue')
-            except (OSError, ValueError, urllib.error.URLError):
-                queue = None  # Startup HTTP unavailability is expected.
-                if recorder.active and 'queue API unavailable' not in recorder.active['coverage']:
-                    recorder.active['coverage'].append('queue API unavailable')
-                    warn('queue API unavailable; event recording continues')
-            if queue is not None:
-                observe_api(recorder, queue, args.port)
-        if recorder.active and time.monotonic() >= next_sample:
-            recorder.sampled(sample(pid))
-            next_sample = time.monotonic() + args.interval
-        # Parent crash: preserve partial state rather than wait forever.
-        if os.getppid() != expected_parent or os.getppid() == 1:
-            recorder.finish_pending()
-            recorder.finish('incomplete (supervisor disappeared)')
-            return
 
 
 def compare(root, limit):
@@ -611,6 +652,7 @@ def main():
     m.add_argument('--fd', type=int, required=True)
     m.add_argument('--pid', type=int, default=0)
     m.add_argument('--interval', type=float, default=5)
+    m.add_argument('--memory-interval', type=float, default=1)
     m.add_argument('--directory')
     m.add_argument('--port', type=int, default=8888)
     args = p.parse_args()
@@ -619,7 +661,8 @@ def main():
     elif args.command == 'compare':
         compare(args.root, max(1, min(args.limit, 1000)))
     else:
-        args.interval = max(2, min(args.interval, 300))
+        if not .5 <= args.interval <= 300 or not .1 <= args.memory_interval <= 300:
+            p.error('GPU interval must be 0.5–300 seconds; memory interval must be 0.1–300 seconds')
         monitor(args)
 
 

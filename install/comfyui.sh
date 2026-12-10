@@ -22,28 +22,14 @@ banner
 # Verify Python 3.11
 ########################################
 
-if ! command -v python3.11 >/dev/null 2>&1; then
-    log_error "Python 3.11 is required but was not found."
+export UV_PYTHON_INSTALL_DIR=/workspace/wan-python
+UV=/workspace/wan-tools/uv
+if [[ ! -x "$UV" ]]; then
+    log_error "Persistent uv not found; run install/python.sh first."
     exit 1
 fi
-
-PYTHON_VERSION="$(
-    python3.11 -c \
-    'import sys; print(".".join(map(str, sys.version_info[:3])))'
-)"
-
-PYTHON_MAJOR_MINOR="$(
-    python3.11 -c \
-    'import sys; print(".".join(map(str, sys.version_info[:2])))'
-)"
-
-if [[ "$PYTHON_MAJOR_MINOR" != "3.11" ]]; then
-    log_error "Wrong Python version: $PYTHON_VERSION"
-    log_error "Python 3.11 is required."
-    exit 1
-fi
-
-log_success "Using Python $PYTHON_VERSION."
+BASE_PYTHON=$("$UV" python find --managed-python 3.11)
+log_info "Using persistent Python: $BASE_PYTHON"
 
 ########################################
 # Clone ComfyUI
@@ -99,7 +85,7 @@ if [[ ! -x "$COMFY_DIR/venv/bin/python" ]]; then
 
     log_info "Creating ComfyUI Python 3.11 virtual environment..."
 
-    python3.11 -m venv "$COMFY_DIR/venv"
+    "$BASE_PYTHON" -m venv "$COMFY_DIR/venv"
 
 else
 
@@ -132,6 +118,7 @@ if [[ "$VENV_MAJOR_MINOR" != "3.11" ]]; then
 
 fi
 
+"$PYTHON" "$SCRIPT_DIR/../tools/check_persistent_python.py" /workspace/wan-python --venv --headers
 log_success "ComfyUI venv uses Python $VENV_VERSION."
 "$PYTHON" "$SCRIPT_DIR/../tools/check_python_headers.py"
 

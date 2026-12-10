@@ -50,7 +50,7 @@ check_fail() {
 echo
 log_info "Checking required system commands..."
 
-for cmd in git python3.11 wget curl ffmpeg tmux nvidia-smi; do
+for cmd in git wget curl ffmpeg tmux nvidia-smi; do
     if command -v "$cmd" >/dev/null 2>&1; then
         check_pass "$cmd available."
     else
@@ -105,20 +105,13 @@ fi
 echo
 log_info "Checking Python..."
 
-if command -v python3.11 >/dev/null 2>&1; then
-
-    SYSTEM_PYTHON_VERSION="$(
-        python3.11 -c \
-        'import sys; print(".".join(map(str, sys.version_info[:3])))'
-    )"
-
-    check_pass "System Python: $SYSTEM_PYTHON_VERSION"
-
-else
-    check_fail "Python 3.11 not available."
-fi
-
 if [[ -x "$PYTHON" ]]; then
+
+    if "$PYTHON" "$SCRIPT_DIR/../tools/check_persistent_python.py" /workspace/wan-python --venv --headers; then
+        check_pass "Python base, standard library and headers are persistent."
+    else
+        check_fail "Python environment is not fully persistent."
+    fi
 
     VENV_PYTHON_VERSION="$(
         "$PYTHON" -c \
@@ -140,7 +133,7 @@ if [[ -x "$PYTHON" ]]; then
     if "$PYTHON" "$SCRIPT_DIR/../tools/check_python_headers.py"; then
         check_pass "Active ComfyUI Python development headers available."
     else
-        check_fail "Active Python headers missing; install python3.11-dev or matching template headers before generation."
+        check_fail "Active Python headers missing; inspect the persistent interpreter installation."
     fi
 
 else

@@ -17,7 +17,7 @@ def check():
         raise RuntimeError(
             f"Missing active Python 3.11 development headers: {', '.join(missing)}. "
             f"Interpreter: {sys.executable}; searched: {', '.join(sorted(map(str, roots)))}. "
-            "Install python3.11-dev (apt-get install -y python3.11-dev), then rerun this check "
+            "Repair the matching persistent interpreter installation, then rerun this check "
             "with the ComfyUI venv Python. A template-provided /usr/local or custom Python "
             "needs matching headers at its sysconfig include paths; distro headers alone may not suffice. "
             "Do not replace the venv or CUDA stack to hide this error.")

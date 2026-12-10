@@ -8,6 +8,13 @@ ports, attention, offloading, block swap, or compilation settings.
 
 Reports live in `/workspace/wan-cloud-logs/performance/`, or
 `$COMFY_LOG_DIR/performance/` when that existing exported setting is overridden.
+Session `comfy-start-*.log.memory.jsonl` journals now retain startup/idle RAM and
+GPU observations, including `comfy_pid`, even between generations. Memory counters
+are sampled once per second by default; `COMFY_MEMORY_INTERVAL=0.25` requests
+four observations per second. GPU sampling remains five seconds by default;
+`COMFY_PERFORMANCE_INTERVAL=0.5` requests faster GPU observations. Slow GPU/queue
+queries run in companion worker threads; no generation tensors are inspected.
+See [the A6000 procedure](a6000-memory.md) before using native cache cleanup.
 Each execution gets a unique UTC timestamp/prompt-ID directory containing:
 
 - `report.json`: filtered API settings, observations, timings, coverage and result.
@@ -109,7 +116,12 @@ Interpret comparisons with these limits:
   metrics are null, absent, or marked unobserved. Sampled VRAM maxima can miss
   short peaks and include other GPU processes; they are **not PyTorch allocator
   peaks**. Wrapper allocator statistics remain in the referenced console log.
-- Linux RAM used/available and ComfyUI RSS are sampled via `/proc`, in KiB.
+- Linux RAM used/available, swap, and ComfyUI RSS/high-water/anonymous/file RAM
+  are sampled via `/proc`, in KiB. The target's memory cgroup and visible
+  ancestors add usage/limits/peaks/OOM events (bytes where applicable), with v1
+  fallback. Missing metrics remain unavailable; a namespace can hide ancestors.
+  Container peaks cover its lifetime, not just one generation. RAM sampling
+  gaps are reported; none of these counters is a unique model-storage inventory.
   Event delivery, console flushing, sampling and queue polling are asynchronous;
   offsets and correlations are approximate. Coverage warnings must be considered.
 
@@ -145,8 +157,10 @@ a warning. A recorder failure preserves the original ComfyUI console and journal
 Monitoring cannot guarantee a complete record after disk exhaustion or repeated
 monitor failure. Below 100 MiB free, new performance samples pause with a warning;
 compact report/event writes are still attempted. No retention cleanup is automatic.
-Samples typically consume a few MiB per hour at the default interval, plus small
-reports/journals; console/video/model storage remains the larger capacity concern.
+Continuous idle journals and faster diagnostic intervals add storage. Budget
+tens of MiB per hour or more depending on intervals, visible ancestors and job
+activity; active samples also appear in per-job journals. No retention deletion
+is automatic. Console/video/model storage remains the larger capacity concern.
 Review capacity on the existing 100GB network volume during normal session
 preflight. Moving/deleting old records is a separate operator decision.
 
@@ -162,12 +176,13 @@ Export settings before starting; `config.env` is not automatically sourced:
 
 ```bash
 export COMFY_LOG_DIR=/workspace/wan-cloud-logs  # Existing override, unchanged
-export COMFY_PERFORMANCE_INTERVAL=10          # Seconds; default 5, allowed 2–300
+export COMFY_PERFORMANCE_INTERVAL=10          # GPU seconds; default 5, allowed 0.5–300
+export COMFY_MEMORY_INTERVAL=1                # RAM seconds; default 1, allowed 0.1–300
 ./start.sh --full
 ```
 
 To disable optional diagnostics, set `export COMFY_PERFORMANCE=0` before launch.
-Normal console logging, verification and readiness checks remain enabled. Invalid
+Normal console logging, lightweight startup checks and readiness checks remain enabled. Invalid
 interval settings warn and disable diagnostics for that launch rather than block
 ComfyUI. No generation configuration is changed by either option.
 
