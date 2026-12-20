@@ -15,7 +15,7 @@ and create a private GPU Pod template with these values.
 | Name | `Wan 2.2 Global Volume experiment` |
 | Template type | GPU Pod, private |
 | Container image | `ghcr.io/imissthefuhrer/wan-cloud-toolkit-global@sha256:c85c8b0b269a0793c615900325955d94ce563247100e5732c446bf43f3a1f715` |
-| Registry authentication | Select a Runpod container registry credential with a GitHub personal access token (classic) scoped to `read:packages` for the GHCR package. Keep this separate from the browser secret. |
+| Registry authentication | Leave empty if you explicitly approve using the current publicly pullable software image. For a future private image, select a Runpod registry credential with a GitHub personal access token (classic) scoped to `read:packages`. Keep this separate from the browser secret. |
 | Container start command / entrypoint override | Empty. Use the image entrypoint. |
 | Container disk | 100 GB |
 | Volume disk | None / 0 GB |
@@ -30,6 +30,24 @@ Runpod Secret references and registry credentials are documented in
 and [credentials](https://docs.runpod.io/get-started/credentials).
 The template deliberately leaves GPU selection to the operator.
 
+GHCR allowed anonymous manifest access after both the initial publication and
+a second republish without the association label. The two packages contain
+software and the model manifest, without workflow model weights or credentials.
+The digest in the template table is the original CPU-tested release. Treat
+private distribution as pending GitHub package administrator setup. GitHub
+documents that a public package cannot be converted back to private.
+[GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-your-personal-account)
+
+To publish a private replacement, configure a new private GHCR package and
+grant this repository Actions write access. Set repository variables
+`WAN_PRIVATE_IMAGE` (the fully qualified package path) and
+`WAN_PRIVATE_IMAGE_VERIFIED_REF` (an existing digest in that package). Push a
+release commit whose message contains `[publish-global-image]` and changes
+an image build input. The branch workflow verifies authenticated pull and
+anonymous denial on the existing digest before building, then rechecks the
+new digest after pushing. Keep the Runpod template and its browser password
+private independently of registry visibility.
+
 Published Linux amd64 version:
 `ghcr.io/imissthefuhrer/wan-cloud-toolkit-global:git-79f9d1f80000f8a53d99c184bba9a9462ae31926-50648076688-1`.
 [GitHub Actions build 50648076688](https://github.com/imissthefuhrer/wan-cloud-toolkit/actions/runs/50648076688)
@@ -40,18 +58,21 @@ HTTP readiness, browser authentication and WebSocket tests. The local
 regression suite and the two separately enabled source/import checks passed.
 A local CPU run also verified that the configured model folders populate the
 canonical workflow's model dropdowns. The Runpod proxy, Global Volume and CUDA
-generation paths require a later authorized Pod test.
+generation paths require a later authorized Pod test. The runtime layers are about 8.03 GB
+compressed. The five-minute goal includes pulling these layers on a cold host,
+so verify that separately from the application startup time.
 
 ## Select the GPU and attach storage
 
 1. Open **Pods → Deploy**, select **Secure Cloud**, and manually select one
-   on-demand GPU. The recommended first test is **L40S 48 GB**, with at least
-   **90 GB actual allocatable host RAM**. In the RAM-filtered MCP read,
-   `US-MO-1` showed low stock, a 125 GB catalog minimum, and **$1.09/h** for the
-   GPU. Verify the available RAM and final rate in the selector. This cuts the
-   GPU hourly rate about 50% from $2.19/h. A 100 GB container disk adds
-   approximately $0.014/h, so two hours of compute and disk would be **about
-   $2.21**, plus Global Volume requests and any shared quota overage.
+   on-demand GPU. The recommended first test is **L40 48 GB**, with at least
+   **90 GB actual allocatable host RAM**. In the latest RAM-filtered MCP read,
+   `US-KS-2` showed low stock, a 250 GB catalog minimum, and **$0.82/h** for the
+   GPU. Verify the RAM and final rate in the selector. With about $0.014/h for
+   100 GB of container disk, two hours costs approximately **$1.67**, plus
+   Global Volume requests and any shared quota overage. The fallback is
+   **L40S 48 GB**, seen at **$1.09/h** with a 94 GB minimum and low stock at
+   `EUR-IS-2` and `OC-AU-1` in the same read.
 2. Choose the private template. In **Storage → Persistent storage → Add volume**,
    select the existing Global Volume **Wan-Models** and explicitly set its
    mount path to **`/mnt/wan-models`**. This requires no regional network
@@ -94,14 +115,14 @@ Global Volume. The local container holds software, runtime logs and output.
 
 ### Later validation
 
-L40S is Ada, within the pinned CUDA stack's hardware family. It is a proposed
-GPU for this exact workflow. 48 GB capacity and high host RAM still need a
-real test. A40 at $0.59/h showed 50 GB minimum RAM and no stock in the
-60 GB minimum-RAM query. RTX 6000 Ada at $1.09/h showed a 62 GB catalog
-minimum in the unfiltered read and did not appear in the 90 GB filtered
-inventory. RTX A6000 at $0.69/h was out of stock. Prior 50 GB host tests in
+L40 and L40S are Ada, within the pinned CUDA stack's hardware family.
+48 GB capacity and the host RAM headroom still need a real workflow test.
+The A40 and RTX 6000 Ada did not appear in the 90 GB minimum-RAM inventory.
+RTX A6000 at $0.69/h appeared in the 60 GB query with a 62 GB minimum and
+did not appear in the 90 GB query. Prior 50 GB host tests in
 [this repo](a6000-memory.md) motivated the extra headroom. Recheck stock and
 actual allocation when renting. Exclude Blackwell MIG on the pinned stack.
+[NVIDIA L40 specs](https://www.nvidia.com/en-us/data-center/l40/) ·
 [Runpod pricing](https://www.runpod.io/pricing)
 
 For the separately approved test, use `WAN_MODE=validate` on preseeded

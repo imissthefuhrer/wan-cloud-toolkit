@@ -10,6 +10,7 @@ on:
       - lib/**
       - constraints/**
       - tools/**
+      - .github/scripts/check-registry-private.py
       - .github/workflows/global-volume-image.yml
 permissions:
   contents: read
@@ -19,18 +20,29 @@ concurrency:
   cancel-in-progress: true
 jobs:
   image:
-    if: github.repository == 'imissthefuhrer/wan-cloud-toolkit'
+    if: github.repository == 'imissthefuhrer/wan-cloud-toolkit' && contains(github.event.head_commit.message, '[publish-global-image]')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      IMAGE: ghcr.io/imissthefuhrer/wan-cloud-toolkit-global-private
+      IMAGE: ${{ vars.WAN_PRIVATE_IMAGE }}
+      PRIVATE_PROBE: ${{ vars.WAN_PRIVATE_IMAGE_VERIFIED_REF }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Local regression tests
         run: python3 -m unittest discover -s tests -v
+      - name: Require an existing package with private pull access
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [[ "$IMAGE" =~ ^ghcr\.io/imissthefuhrer/[a-z0-9._-]+$ ]]
+          [[ "$PRIVATE_PROBE" =~ ^"$IMAGE"@sha256:[a-f0-9]{64}$ ]]
+          export DOCKER_CONFIG="$RUNNER_TEMP/wan-registry-probe"
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools inspect "$PRIVATE_PROBE"
+          python3 .github/scripts/check-registry-private.py "$PRIVATE_PROBE"
       - name: Remove unused preinstalled runner SDKs
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -39,15 +51,7 @@ jobs:
         run: |
           ref="$IMAGE:git-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           echo "REF=$ref" >> "$GITHUB_ENV"
-          if git diff --quiet 79f9d1f80000f8a53d99c184bba9a9462ae31926 -- Dockerfile .dockerignore docker install lib constraints tools workflows/Wan22-I2V-Remix.json; then
-            # Reuse the tested layers for the visibility migration, without
-            # carrying over the source label that linked public permissions.
-            base=ghcr.io/imissthefuhrer/wan-cloud-toolkit-global@sha256:c85c8b0b269a0793c615900325955d94ce563247100e5732c446bf43f3a1f715
-            printf 'FROM %s\nLABEL org.opencontainers.image.source=""\n' "$base" |
-              docker build --platform linux/amd64 -t "$ref" -
-          else
-            docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$ref" .
-          fi
+          docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$ref" .
       - name: Test image on CPU
         run: |
           docker run --rm --network none --entrypoint /opt/wan/ComfyUI/venv/bin/python "$REF" /opt/wan/toolkit/docker/cpu-smoke.py
