@@ -56,14 +56,17 @@ install_node_repo() {
         if [[ $install_root == /opt/wan ]]; then
             git init -q "$dir"
             git -C "$dir" remote add origin "$url"
-            git -C "$dir" fetch --depth=1 origin "$revision"
         else
             git clone "$url" "$dir"
         fi
     fi
 
     require_clean_checkout "$dir"
-    if [[ $install_root == /workspace ]]; then git -C "$dir" fetch --all --tags; fi
+    if [[ $install_root == /opt/wan ]]; then
+        git -C "$dir" fetch --depth=1 origin "$revision"
+    else
+        git -C "$dir" fetch --all --tags
+    fi
 
     log_info "Checking out $name revision $revision..."
 

@@ -54,7 +54,6 @@ else
     if [[ $install_root == /opt/wan ]]; then
         git init -q "$COMFY_DIR"
         git -C "$COMFY_DIR" remote add origin "$COMFY_REPO"
-        git -C "$COMFY_DIR" fetch --depth=1 origin "$COMFY_COMMIT"
     else
         git clone "$COMFY_REPO" "$COMFY_DIR"
     fi
@@ -68,7 +67,11 @@ fi
 log_info "Fetching ComfyUI tags..."
 
 require_clean_checkout "$COMFY_DIR"
-if [[ $install_root == /workspace ]]; then git -C "$COMFY_DIR" fetch --tags; fi
+if [[ $install_root == /opt/wan ]]; then
+    git -C "$COMFY_DIR" fetch --depth=1 origin "$COMFY_COMMIT"
+else
+    git -C "$COMFY_DIR" fetch --tags
+fi
 
 log_info "Checking out ComfyUI 0.3.46..."
 

@@ -157,6 +157,17 @@ def proxy_password():
     password_file.chmod(0o640)
 
 
+def verify_gpu_stack():
+    python = str(COMFY / "venv/bin/python")
+    subprocess.run([python, "-m", "pip", "check"], check=True)
+    subprocess.run([python, str(TOOLS / "tools/protect_stack.py"), "check",
+                    str(COMFY / "wan-cloud-constraints.txt")], check=True)
+    subprocess.run([python, str(TOOLS / "tools/check_diffusers.py")], check=True)
+    subprocess.run([python, "-c", "import torch, cupy; "
+                    "assert torch.cuda.is_available(); "
+                    "assert cupy.arange(3).sum().item() == 3"], check=True)
+
+
 def serve(mode):
     os.umask(0o077)
     proxy_password()
@@ -186,6 +197,7 @@ def serve(mode):
 
         extra = ["--extra-model-paths-config", str(paths)]
         if mode == "validate":
+            verify_gpu_stack()
             extra.append("--cache-none")
         with log_path.open("wb") as output, log_path.open(errors="replace") as log:
             app = spawn(app_command(*extra), cwd=COMFY, stdout=output, stderr=subprocess.STDOUT)

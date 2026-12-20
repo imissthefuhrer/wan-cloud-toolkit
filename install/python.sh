@@ -2,13 +2,14 @@
 set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/common.sh"
+export UV_PYTHON_INSTALL_DIR=/workspace/wan-python
 install_root=/workspace
 if [[ ${1:-} == --image-build && $# == 1 ]]; then
     install_root=/opt/wan
+    export UV_PYTHON_INSTALL_DIR="$install_root/wan-python"
 elif (( $# )); then
     exit 2
 fi
-export UV_PYTHON_INSTALL_DIR="$install_root/wan-python"
 export UV_INSTALL_DIR="$install_root/wan-tools"
 export UV_CACHE_DIR="$install_root/wan-cache/uv"
 mkdir -p "$UV_INSTALL_DIR" "$UV_CACHE_DIR"

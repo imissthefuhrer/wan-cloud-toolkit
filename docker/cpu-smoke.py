@@ -1,4 +1,5 @@
 """Start the actual packaged ComfyUI on CPU and exercise the browser proxy."""
+import asyncio
 import base64
 import json
 import os
@@ -23,6 +24,15 @@ def expect(path, code, auth=None):
             assert response.status == code, response.status
     except urllib.error.HTTPError as error:
         assert error.code == code, error.code
+
+
+
+async def check_websocket(auth):
+    import aiohttp
+    async with aiohttp.ClientSession() as session:
+        async with session.ws_connect("ws://127.0.0.1:8888/ws?clientId=cpu-smoke",
+                                      headers={"Authorization": auth}) as socket:
+            assert (await socket.receive_json(timeout=5))["type"] == "status"
 
 
 def main():
@@ -73,13 +83,7 @@ def main():
                     with fetch("/object_info", auth) as response:
                         from comfy_health import required_nodes
                         assert required_nodes(pod.WORKFLOW) <= json.load(response).keys()
-                    from websocket import create_connection
-                    with_socket = create_connection("ws://127.0.0.1:8888/ws?clientId=cpu-smoke",
-                                                    header={"Authorization": auth}, timeout=5)
-                    try:
-                        assert json.loads(with_socket.recv())["type"] == "status"
-                    finally:
-                        with_socket.close()
+                    asyncio.run(check_websocket(auth))
                 finally:
                     app.terminate()
                     app.wait(timeout=15)
