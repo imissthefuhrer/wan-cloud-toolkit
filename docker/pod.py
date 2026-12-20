@@ -1,0 +1,238 @@
+"""Seed the model set on demand and supervise the browser service."""
+import grp
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import shutil
+import stat
+import subprocess
+import sys
+import time
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS / "tools"))
+from comfy_health import health, import_failure
+from model_metadata import metadata
+
+COMFY = Path("/opt/wan/ComfyUI")
+STATE = Path("/var/lib/wan")
+VOLUME = Path("/mnt/wan-models")
+WORKFLOW = TOOLS / "workflows/Wan22-I2V-Remix.json"
+MANIFEST = (TOOLS / "docker/models.json").read_bytes()
+MODELS = json.loads(MANIFEST)
+SET_ID = hashlib.sha256(MANIFEST).hexdigest()
+MODELSET = VOLUME / "modelsets" / SET_ID
+
+
+def require_mount():
+    # Check the exact mount, rather than the filesystem containing the directory.
+    subprocess.run(["mountpoint", "-q", str(VOLUME)], check=True)
+    if VOLUME.is_symlink():
+        raise RuntimeError("Expected a dedicated mount at /mnt/wan-models")
+
+
+def expected_file(path, model):
+    info = path.lstat()
+    return stat.S_ISREG(info.st_mode) and info.st_size == model["bytes"]
+
+
+def verified_file(path, model):
+    try:
+        if not expected_file(path, model):
+            return False
+    except FileNotFoundError:
+        return False
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest() == model["sha256"]
+
+
+def check_models(root):
+    marker = root / "complete.json"
+    if not marker.is_file() or marker.stat().st_size != len(MANIFEST) or marker.read_bytes() != MANIFEST:
+        raise RuntimeError(f"Missing or invalid completion manifest: {marker}")
+    for model in MODELS:
+        path = root / model["path"]
+        if not expected_file(path, model):
+            raise RuntimeError(f"Invalid published model file: {path}")
+
+
+def seed():
+    # Only one seed Pod may write to this dedicated prefix. The Global Volume
+    # does not provide cross-Pod locking or atomic rename.
+    MODELSET.mkdir(parents=True, exist_ok=True)
+    complete = MODELSET / "complete.json"
+    if complete.exists():
+        check_models(MODELSET)
+        print(f"Model set {SET_ID} is already published")
+        return
+    owner = MODELSET / "seeding.json"
+    if owner.exists():
+        if owner.read_bytes() != MANIFEST:
+            raise RuntimeError("Unexpected seeding marker. Inspect the prefix before retrying.")
+    else:
+        if any(MODELSET.iterdir()):
+            raise RuntimeError("Refusing to write into an unrecognized model-set directory")
+        owner.write_bytes(MANIFEST)
+
+    staging = STATE / "downloads" / SET_ID
+    for model in MODELS:
+        destination = MODELSET / model["path"]
+        if verified_file(destination, model):
+            print(f"Already verified on volume: {model['path']}")
+            continue
+
+        local = staging / model["path"]
+        if not verified_file(local, model):
+            sha, size = metadata(model["url"])
+            if (sha, size) != (model["sha256"], model["bytes"]):
+                raise RuntimeError(f"Upstream metadata changed: {model['path']}")
+            for attempt in range(3):
+                result = subprocess.run(["bash", str(TOOLS / "docker/seed-file.sh"), model["url"], str(local)])
+                if result.returncode == 0:
+                    break
+                if attempt == 2:
+                    result.check_returncode()
+                print(f"Retrying {model['path']} with the existing local partial")
+                time.sleep(5)
+        if not verified_file(local, model):
+            raise RuntimeError(f"Staged model verification failed: {model['path']}")
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+            raise RuntimeError(f"Refusing to replace unexpected destination: {destination}")
+        with local.open("rb") as source, destination.open("wb") as output:
+            shutil.copyfileobj(source, output, length=8 * 1024 * 1024)
+        if not verified_file(destination, model):
+            raise RuntimeError(f"Copied model verification failed: {model['path']}")
+        print(f"Verified model on Global Volume: {model['path']}")
+
+    complete.write_bytes(MANIFEST)
+    check_models(MODELSET)
+    print(f"Published model set {SET_ID}")
+
+
+def local_paths(root):
+    paths = STATE / "model-paths.yaml"
+    paths.write_text("wan:\n  base_path: " + json.dumps(str(root)) + "\n"
+                     + "".join(f"  {key}: {key}\n" for key in ("diffusion_models", "text_encoders", "vae", "loras")))
+    rife = COMFY / "custom_nodes/ComfyUI-Frame-Interpolation/ckpts/rife/rife47.pth"
+    rife.parent.mkdir(parents=True, exist_ok=True)
+    target = root / "rife/rife47.pth"
+    if rife.is_symlink():
+        if rife.readlink() != target:
+            raise RuntimeError("Unexpected local RIFE symlink")
+    else:
+        rife.symlink_to(target)
+    return paths
+
+
+def runtime_paths():
+    for folder in ("input", "output", "temp", "user/default/workflows", "cache"):
+        (STATE / folder).mkdir(parents=True, exist_ok=True)
+    saved = STATE / "user/default/workflows" / WORKFLOW.name
+    if not saved.exists():
+        shutil.copyfile(WORKFLOW, saved)
+
+
+def app_command(*extra):
+    return [str(COMFY / "venv/bin/python"), "main.py", "--listen", "127.0.0.1", "--port", "8188",
+            "--input-directory", str(STATE / "input"), "--output-directory", str(STATE / "output"),
+            "--temp-directory", str(STATE / "temp"), "--user-directory", str(STATE / "user"), *extra]
+
+
+def proxy_password():
+    password = os.environ.pop("WAN_BROWSER_PASSWORD", "")
+    if len(password) < 20 or any(ch in password for ch in "\r\n\x00"):
+        raise RuntimeError("Set WAN_BROWSER_PASSWORD to a secret with at least 20 characters")
+    STATE.mkdir(parents=True, exist_ok=True)
+    proxy_group = grp.getgrnam("www-data").gr_gid
+    os.chown(STATE, -1, proxy_group)
+    STATE.chmod(0o750)
+    password_file = STATE / "http-users"
+    subprocess.run(["htpasswd", "-i", "-B", "-c", str(password_file), "wan"],
+                   input=password + "\n", text=True, check=True, stdout=subprocess.DEVNULL)
+    os.chown(password_file, -1, proxy_group)
+    password_file.chmod(0o640)
+
+
+def serve(mode):
+    os.umask(0o077)
+    proxy_password()
+    runtime_paths()
+    ready = STATE / "ready"
+    ready.unlink(missing_ok=True)
+    processes = []
+
+    def spawn(args, **kwargs):
+        process = subprocess.Popen(args, start_new_session=True, **kwargs)
+        processes.append(process)
+        return process
+
+    log_path = STATE / "comfy.log"
+    try:
+        proxy = spawn(["nginx", "-c", str(TOOLS / "docker/nginx.conf"), "-g", "daemon off;"])
+        require_mount()
+        if mode == "seed":
+            seed()
+        check_models(MODELSET)
+        paths = local_paths(MODELSET)
+        gpu = subprocess.check_output(["nvidia-smi", "--query-gpu=name,compute_cap,memory.total",
+                                       "--format=csv,noheader,nounits"], text=True)
+        if not gpu.strip() or any(float(line.split(",")[1]) >= 10 for line in gpu.splitlines()):
+            raise RuntimeError("The pinned CUDA wheels require a supported pre-Blackwell GPU")
+        print(gpu.rstrip())
+
+        extra = ["--extra-model-paths-config", str(paths)]
+        if mode == "validate":
+            extra.append("--cache-none")
+        with log_path.open("wb") as output, log_path.open(errors="replace") as log:
+            app = spawn(app_command(*extra), cwd=COMFY, stdout=output, stderr=subprocess.STDOUT)
+            deadline = time.monotonic() + 300
+            last = "ComfyUI is initializing"
+            while True:
+                for line in log:
+                    print(line, end="")
+                    if problem := import_failure(line):
+                        raise RuntimeError(problem)
+                if (code := app.poll()) is not None:
+                    raise RuntimeError(f"ComfyUI exited with status {code}")
+                if (code := proxy.poll()) is not None:
+                    raise RuntimeError(f"Browser proxy exited with status {code}")
+                if not ready.exists():
+                    try:
+                        health(8188, WORKFLOW)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        last = str(error)
+                    else:
+                        ready.touch()
+                        print("ComfyUI workflow nodes are ready on authenticated port 8888")
+                    if not ready.exists() and time.monotonic() >= deadline:
+                        raise RuntimeError(f"ComfyUI readiness timed out: {last}")
+                time.sleep(1)
+    finally:
+        ready.unlink(missing_ok=True)
+        for process in reversed(processes):
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+
+
+def stop(_signal, _frame):
+    raise SystemExit(0)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, stop)
+    mode = os.environ.get("WAN_MODE", "serve")
+    if mode not in {"serve", "seed", "validate"}:
+        sys.exit("WAN_MODE must be serve, seed or validate")
+    try:
+        serve(mode)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

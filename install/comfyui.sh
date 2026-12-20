@@ -7,6 +7,14 @@ source "$SCRIPT_DIR/../lib/common.sh"
 
 COMFY_DIR="${COMFY_DIR:-/workspace/ComfyUI}"
 
+install_root=/workspace
+if [[ ${1:-} == --image-build && $# == 1 ]]; then
+    install_root=/opt/wan
+elif (( $# )); then
+    exit 2
+fi
+if [[ $install_root == /opt/wan ]]; then COMFY_DIR="$install_root/ComfyUI"; fi
+
 COMFY_REPO="https://github.com/Comfy-Org/ComfyUI.git"
 COMFY_COMMIT="5d4cc3ba1b412b9acacd37fd23d59e0e1654f83c"
 
@@ -22,8 +30,8 @@ banner
 # Verify Python 3.11
 ########################################
 
-export UV_PYTHON_INSTALL_DIR=/workspace/wan-python
-UV=/workspace/wan-tools/uv
+export UV_PYTHON_INSTALL_DIR="$install_root/wan-python"
+UV="$install_root/wan-tools/uv"
 if [[ ! -x "$UV" ]]; then
     log_error "Persistent uv not found; run install/python.sh first."
     exit 1
@@ -43,9 +51,13 @@ else
 
     log_info "Cloning ComfyUI..."
 
-    git clone \
-        "$COMFY_REPO" \
-        "$COMFY_DIR"
+    if [[ $install_root == /opt/wan ]]; then
+        git init -q "$COMFY_DIR"
+        git -C "$COMFY_DIR" remote add origin "$COMFY_REPO"
+        git -C "$COMFY_DIR" fetch --depth=1 origin "$COMFY_COMMIT"
+    else
+        git clone "$COMFY_REPO" "$COMFY_DIR"
+    fi
 
 fi
 
@@ -56,7 +68,7 @@ fi
 log_info "Fetching ComfyUI tags..."
 
 require_clean_checkout "$COMFY_DIR"
-git -C "$COMFY_DIR" fetch --tags
+if [[ $install_root == /workspace ]]; then git -C "$COMFY_DIR" fetch --tags; fi
 
 log_info "Checking out ComfyUI 0.3.46..."
 
@@ -118,7 +130,7 @@ if [[ "$VENV_MAJOR_MINOR" != "3.11" ]]; then
 
 fi
 
-"$PYTHON" "$SCRIPT_DIR/../tools/check_persistent_python.py" /workspace/wan-python --venv --headers
+"$PYTHON" "$SCRIPT_DIR/../tools/check_persistent_python.py" "$UV_PYTHON_INSTALL_DIR" --venv --headers
 log_success "ComfyUI venv uses Python $VENV_VERSION."
 "$PYTHON" "$SCRIPT_DIR/../tools/check_python_headers.py"
 
@@ -183,7 +195,7 @@ log_info "Installing ComfyUI 0.3.46 requirements..."
 
 log_info "Verifying PyTorch/CUDA..."
 
-"$PYTHON" - <<'PY'
+"$PYTHON" - "$install_root" <<'PY'
 import sys
 import torch
 import torchvision
@@ -217,6 +229,10 @@ if torchaudio.__version__ != EXPECTED_TORCHAUDIO:
         f"Wrong torchaudio version. Expected {EXPECTED_TORCHAUDIO}, "
         f"got {torchaudio.__version__}"
     )
+
+if sys.argv[1] == "/opt/wan":
+    print("Image build: GPU execution checks deferred")
+    raise SystemExit(0)
 
 if not torch.cuda.is_available():
     raise SystemExit("CUDA is not available to PyTorch.")

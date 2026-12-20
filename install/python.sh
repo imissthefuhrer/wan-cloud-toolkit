@@ -2,9 +2,15 @@
 set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/common.sh"
-export UV_PYTHON_INSTALL_DIR=/workspace/wan-python
-export UV_INSTALL_DIR=/workspace/wan-tools
-export UV_CACHE_DIR=/workspace/wan-cache/uv
+install_root=/workspace
+if [[ ${1:-} == --image-build && $# == 1 ]]; then
+    install_root=/opt/wan
+elif (( $# )); then
+    exit 2
+fi
+export UV_PYTHON_INSTALL_DIR="$install_root/wan-python"
+export UV_INSTALL_DIR="$install_root/wan-tools"
+export UV_CACHE_DIR="$install_root/wan-cache/uv"
 mkdir -p "$UV_INSTALL_DIR" "$UV_CACHE_DIR"
 if [[ ! -x "$UV_INSTALL_DIR/uv" ]]; then
     log_info "Installing uv on the persistent volume"
@@ -12,7 +18,7 @@ if [[ ! -x "$UV_INSTALL_DIR/uv" ]]; then
 fi
 "$UV_INSTALL_DIR/uv" python install --no-bin 3.11
 PYTHON=$("$UV_INSTALL_DIR/uv" python find --managed-python 3.11)
-"$PYTHON" "$SCRIPT_DIR/../tools/check_persistent_python.py" /workspace/wan-python --headers
+"$PYTHON" "$SCRIPT_DIR/../tools/check_persistent_python.py" "$UV_PYTHON_INSTALL_DIR" --headers
 "$PYTHON" "$SCRIPT_DIR/../tools/check_python_headers.py"
 "$PYTHON" -c 'import sys; assert sys.version_info[:2] == (3, 11); print("Managed Python:", sys.executable)'
 # Report unresolved interpreter libraries on the installation template.

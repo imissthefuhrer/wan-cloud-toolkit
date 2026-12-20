@@ -1,0 +1,14 @@
+**
+!docker/
+!docker/**
+!install/
+!install/*.sh
+!lib/
+!lib/common.sh
+!constraints/
+!constraints/wan-python.txt
+!tools/
+!tools/*.py
+!tools/wan_diffusers_imports.json
+!workflows/
+!workflows/Wan22-I2V-Remix.json

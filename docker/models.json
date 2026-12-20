@@ -1,0 +1,44 @@
+[
+  {
+    "path": "diffusion_models/Wan2.2_Remix_NSFW_i2v_14b_high_lighting_v2.0.safetensors",
+    "url": "https://huggingface.co/FX-FeiHou/wan2.2-Remix/resolve/main/NSFW/Wan2.2_Remix_NSFW_i2v_14b_high_lighting_v2.0.safetensors",
+    "sha256": "b8c2fb3bf2d0e6916005ef6743802420c7da36f9f7369fc0bffb72333b452169",
+    "bytes": 14291272136
+  },
+  {
+    "path": "diffusion_models/Wan2.2_Remix_NSFW_i2v_14b_low_lighting_v2.0.safetensors",
+    "url": "https://huggingface.co/FX-FeiHou/wan2.2-Remix/resolve/main/NSFW/Wan2.2_Remix_NSFW_i2v_14b_low_lighting_v2.0.safetensors",
+    "sha256": "3a8c1520c733662dd6757ea1cd84154dc9d8605ed6ac3eeb5f04c3cf932fcd71",
+    "bytes": 14291272136
+  },
+  {
+    "path": "text_encoders/nsfw_wan_umt5-xxl_fp8_scaled.safetensors",
+    "url": "https://huggingface.co/NSFW-API/NSFW-Wan-UMT5-XXL/resolve/main/nsfw_wan_umt5-xxl_fp8_scaled.safetensors",
+    "sha256": "a484bb9739a8d4020ca6f072b5b7329cf13e352b06985497c1f7f81ea98a45c5",
+    "bytes": 6735887993
+  },
+  {
+    "path": "loras/Wan2.2-Lightning_I2V-A14B-4steps-lora_HIGH_fp16.safetensors",
+    "url": "https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/LoRAs/Wan22-Lightning/old/Wan2.2-Lightning_I2V-A14B-4steps-lora_HIGH_fp16.safetensors",
+    "sha256": "216cce62ecb5687d55fdc035b1cdbea01d1a9a8100ee924d2155cf1d64f1050b",
+    "bytes": 613561776
+  },
+  {
+    "path": "loras/Wan2.2-Lightning_I2V-A14B-4steps-lora_LOW_fp16.safetensors",
+    "url": "https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/LoRAs/Wan22-Lightning/old/Wan2.2-Lightning_I2V-A14B-4steps-lora_LOW_fp16.safetensors",
+    "sha256": "a3d474925042ec908c212c6c4c1e338637e27585c3970253f65b9638a9f5874b",
+    "bytes": 613561776
+  },
+  {
+    "path": "vae/wan_2.1_vae.safetensors",
+    "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+    "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b",
+    "bytes": 253815318
+  },
+  {
+    "path": "rife/rife47.pth",
+    "url": "https://huggingface.co/marduk191/rife/resolve/main/rife47.pth",
+    "sha256": "6a8a825ab2750558bdd20dcced386fd82b7222c7ba58c11d3b611d9c44f1be63",
+    "bytes": 21344827
+  }
+]

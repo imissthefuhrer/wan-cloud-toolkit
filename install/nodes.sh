@@ -6,6 +6,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/common.sh"
 
 COMFY_DIR="${COMFY_DIR:-/workspace/ComfyUI}"
+install_root=/workspace
+if [[ ${1:-} == --image-build && $# == 1 ]]; then
+    install_root=/opt/wan
+elif (( $# )); then
+    exit 2
+fi
+if [[ $install_root == /opt/wan ]]; then COMFY_DIR="$install_root/ComfyUI"; fi
 CUSTOM_NODES="$COMFY_DIR/custom_nodes"
 PYTHON="$COMFY_DIR/venv/bin/python"
 
@@ -46,11 +53,17 @@ install_node_repo() {
         log_info "$name repository already exists."
     else
         log_info "Cloning $name..."
-        git clone "$url" "$dir"
+        if [[ $install_root == /opt/wan ]]; then
+            git init -q "$dir"
+            git -C "$dir" remote add origin "$url"
+            git -C "$dir" fetch --depth=1 origin "$revision"
+        else
+            git clone "$url" "$dir"
+        fi
     fi
 
     require_clean_checkout "$dir"
-    git -C "$dir" fetch --all --tags
+    if [[ $install_root == /workspace ]]; then git -C "$dir" fetch --all --tags; fi
 
     log_info "Checking out $name revision $revision..."
 
@@ -66,7 +79,7 @@ install_node_repo() {
 install_node_repo \
     "ComfyUI-WanVideoWrapper" \
     "https://github.com/kijai/ComfyUI-WanVideoWrapper.git" \
-    "e926f7a0"
+    "e926f7a069e3efc25bdcc78e1bf65c39ac1a2cd4"
 
 install_node_repo \
     "ComfyUI-KJNodes" \
@@ -76,7 +89,7 @@ install_node_repo \
 install_node_repo \
     "ComfyUI-Easy-Use" \
     "https://github.com/yolain/ComfyUI-Easy-Use.git" \
-    "a1b402b"
+    "a1b402b4a9c0ddd35c0ac1197579f8f7b121ff3e"
 
 install_node_repo \
     "ComfyUI-Custom-Scripts" \
@@ -145,7 +158,7 @@ install_requirements "ComfyUI-Custom-Scripts"
 # Avoid the pinned node's unchecked install.py shell calls.
 "$PYTHON" -m pip install -r "$VFI_DIR/requirements-no-cupy.txt"
 "$PYTHON" "$SCRIPT_DIR/../tools/protect_stack.py" check "$CONSTRAINTS_FILE"
-if [[ "$VFI_BACKEND" == cupy ]]; then
+if [[ "$VFI_BACKEND" == cupy && "$install_root" == /workspace ]]; then
     "$PYTHON" -c 'import cupy; assert cupy.arange(3).sum().item() == 3'
 fi
 
@@ -183,14 +196,19 @@ PYTHON
 "$PYTHON" -m pip check
 "$PYTHON" "$SCRIPT_DIR/../tools/check_diffusers.py"
 # Verify the exact stack again after every custom-node dependency was installed.
-"$PYTHON" - <<'PYTHON'
-import torch, torchvision, torchaudio
+"$PYTHON" - "$install_root" <<'PYTHON'
+import sys, torch, torchvision, torchaudio
 assert torch.__version__ == "2.4.1+cu124", torch.__version__
 assert torchvision.__version__ == "0.19.1+cu124", torchvision.__version__
 assert torchaudio.__version__ == "2.4.1+cu124", torchaudio.__version__
 assert torch.version.cuda == "12.4", torch.version.cuda
-assert torch.cuda.is_available(), "CUDA unavailable"
+if sys.argv[1] == "/workspace":
+    assert torch.cuda.is_available(), "CUDA unavailable"
 PYTHON
+if [[ $install_root == /opt/wan ]]; then
+    log_success "Pinned node dependencies installed. GPU checks and RIFE download deferred."
+    exit 0
+fi
 # Import the actual interpolation node with ComfyUI on sys.path.
 (cd "$COMFY_DIR" && "$PYTHON" - "$VFI_DIR" <<'PYTHON'
 import importlib.util, sys
