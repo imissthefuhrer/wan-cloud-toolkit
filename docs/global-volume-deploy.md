@@ -14,8 +14,8 @@ and create a private GPU Pod template with these values.
 | --- | --- |
 | Name | `Wan 2.2 Global Volume experiment` |
 | Template type | GPU Pod, private |
-| Container image | Immutable `ghcr.io/imissthefuhrer/wan-cloud-toolkit-global@sha256:…` from the successful [image build](https://github.com/imissthefuhrer/wan-cloud-toolkit/actions/workflows/global-volume-image.yml) under **Immutable image**. Use the digest for the version you approve. |
-| Registry authentication | Select a Runpod container registry credential with read-only access to the GHCR package. Keep this separate from the browser secret. |
+| Container image | `ghcr.io/imissthefuhrer/wan-cloud-toolkit-global@sha256:c85c8b0b269a0793c615900325955d94ce563247100e5732c446bf43f3a1f715` |
+| Registry authentication | Select a Runpod container registry credential with a GitHub personal access token (classic) scoped to `read:packages` for the GHCR package. Keep this separate from the browser secret. |
 | Container start command / entrypoint override | Empty. Use the image entrypoint. |
 | Container disk | 100 GB |
 | Volume disk | None / 0 GB |
@@ -29,6 +29,18 @@ Runpod Secret references and registry credentials are documented in
 [template environment variables](https://docs.runpod.io/pods/templates/environment-variables)
 and [credentials](https://docs.runpod.io/get-started/credentials).
 The template deliberately leaves GPU selection to the operator.
+
+Published Linux amd64 version:
+`ghcr.io/imissthefuhrer/wan-cloud-toolkit-global:git-79f9d1f80000f8a53d99c184bba9a9462ae31926-50648076688-1`.
+[GitHub Actions build 50648076688](https://github.com/imissthefuhrer/wan-cloud-toolkit/actions/runs/50648076688)
+verified the registry manifest by digest after publishing. The image builds
+passed the pinned dependency and diffusers checks. With networking disabled,
+the CPU container passed the real ComfyUI startup, canonical workflow node,
+HTTP readiness, browser authentication and WebSocket tests. The local
+regression suite and the two separately enabled source/import checks passed.
+A local CPU run also verified that the configured model folders populate the
+canonical workflow's model dropdowns. The Runpod proxy, Global Volume and CUDA
+generation paths require a later authorized Pod test.
 
 ## Select the GPU and attach storage
 
