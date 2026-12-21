@@ -1,9 +1,8 @@
 # Deploy the Wan Global Volume experiment
 
-Use this only after approving the image, GPU rate, and test budget. The
-[design and compatibility comparison](global-volume-experiment.md) covers
-the baseline and why this branch bakes the pinned stack. There is no
-automatic Runpod deployment in this branch.
+You select and rent the GPU in the Runpod console. The same template handles
+first-time seeding and future launches. The [design and compatibility comparison](global-volume-experiment.md)
+explains the pinned stack.
 
 ## Private template settings
 
@@ -15,7 +14,7 @@ and create a private GPU Pod template with these values.
 | Name | `Wan 2.2 Global Volume experiment` |
 | Template type | GPU Pod, private |
 | Container image | `ghcr.io/imissthefuhrer/wan-cloud-toolkit-global@sha256:c85c8b0b269a0793c615900325955d94ce563247100e5732c446bf43f3a1f715` |
-| Registry authentication | Leave empty if you explicitly approve using the current publicly pullable software image. For a future private image, select a Runpod registry credential with a GitHub personal access token (classic) scoped to `read:packages`. Keep this separate from the browser secret. |
+| Registry authentication | None. The GHCR image is public. |
 | Container start command / entrypoint override | Empty. Use the image entrypoint. |
 | Container disk | 100 GB |
 | Volume disk | None / 0 GB |
@@ -23,30 +22,18 @@ and create a private GPU Pod template with these values.
 | HTTP ports | `8888` |
 | TCP ports, SSH and Jupyter | None / disabled |
 | `WAN_BROWSER_PASSWORD` | `{{ RUNPOD_SECRET_wan_browser_password }}` referencing a Runpod Secret with a unique password of 20–72 ASCII characters. |
-| `WAN_MODE` | `serve` by default. Override on the Deploy screen only when seeding or validating. |
+| `WAN_MODE` | `seed`. Keep this value on first and subsequent launches. |
 
 Runpod Secret references and registry credentials are documented in
 [template environment variables](https://docs.runpod.io/pods/templates/environment-variables)
 and [credentials](https://docs.runpod.io/get-started/credentials).
 The template deliberately leaves GPU selection to the operator.
 
-GHCR allowed anonymous manifest access after both the initial publication and
-a second republish without the association label. The two packages contain
-software and the model manifest, without workflow model weights or credentials.
-The digest in the template table is the original CPU-tested release. Treat
-private distribution as pending GitHub package administrator setup. GitHub
-documents that a public package cannot be converted back to private.
-[GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-your-personal-account)
-
-To publish a private replacement, configure a new private GHCR package and
-grant this repository Actions write access. Set repository variables
-`WAN_PRIVATE_IMAGE` (the fully qualified package path) and
-`WAN_PRIVATE_IMAGE_VERIFIED_REF` (an existing digest in that package). Push a
-release commit whose message contains `[publish-global-image]` and changes
-an image build input. The branch workflow verifies authenticated pull and
-anonymous denial on the existing digest before building, then rechecks the
-new digest after pushing. Keep the Runpod template and its browser password
-private independently of registry visibility.
+The public image contains the software and model manifest. The browser is
+password-protected. Before deploying, create a Runpod Secret named
+`wan_browser_password` in the **Secrets** tab of
+[Credentials](https://docs.runpod.io/get-started/credentials), then use the
+secret reference exactly as shown above.
 
 Published Linux amd64 version:
 `ghcr.io/imissthefuhrer/wan-cloud-toolkit-global:git-79f9d1f80000f8a53d99c184bba9a9462ae31926-50648076688-1`.
@@ -62,28 +49,47 @@ generation paths require a later authorized Pod test. The runtime layers are abo
 compressed. The five-minute goal includes pulling these layers on a cold host,
 so verify that separately from the application startup time.
 
+## Get the experimental branch on Linux Mint
+
+Run this from your existing clone. Git creates a sibling directory with the
+experimental branch while leaving your current branch, pending edits and
+untracked files in place. If the sibling directory already exists, choose a
+different unused name.
+
+```bash
+cd "$HOME/Projects/wan-cloud-toolkit"
+git fetch origin refs/heads/experiment/runpod-global-volume:refs/remotes/origin/experiment/runpod-global-volume
+git worktree add --detach ../wan-cloud-toolkit-global-volume origin/experiment/runpod-global-volume
+cd ../wan-cloud-toolkit-global-volume
+git status --short --branch
+```
+
+The detached worktree uses the fetched branch tip for deployment instructions.
+No local Docker build or SSH tunnel is required.
+
 ## Select the GPU and attach storage
 
 1. Open **Pods → Deploy**, select **Secure Cloud**, and manually select one
-   on-demand GPU. The recommended first test is **L40 48 GB**, with at least
-   **90 GB actual allocatable host RAM**. In the latest RAM-filtered MCP read,
-   `US-KS-2` showed low stock, a 250 GB catalog minimum, and **$0.82/h** for the
-   GPU. Verify the RAM and final rate in the selector. With about $0.014/h for
-   100 GB of container disk, two hours costs approximately **$1.67**, plus
-   Global Volume requests and any shared quota overage. The fallback is
-   **L40S 48 GB**, seen at **$1.09/h** with a 94 GB minimum and low stock at
-   `EUR-IS-2` and `OC-AU-1` in the same read.
+   on-demand GPU. Prefer at least **90 GB of allocatable system RAM**. The
+   latest RAM-filtered MCP check showed **L40S 48 GB** at **$1.09/h**, with a
+   **94 GB** catalog RAM minimum and low stock in `US-MO-1` and `OC-AU-1`.
+   Two hours plus the 100 GB container disk is approximately **$2.21**,
+   before Global Volume requests and any account storage overage. The
+   cheaper L40 48 GB at $0.82/h was out of stock in that check. If it returns
+   with adequate RAM, two hours plus container disk is approximately $1.67.
+   Confirm the actual allocation and final rate before deploying.
 2. Choose the private template. In **Storage → Persistent storage → Add volume**,
    select the existing Global Volume **Wan-Models** and explicitly set its
    mount path to **`/mnt/wan-models`**. This requires no regional network
    volume. Review the final bill in the Summary before clicking Deploy.
    [Runpod Pod deployment](https://docs.runpod.io/get-started) ·
    [Global Volume attachment](https://docs.runpod.io/storage/globalvolume/globalvolume-pods)
-3. For a first approved seed on an empty/unseeded volume, set `WAN_MODE=seed` in
-   that Pod's template overrides. Use exactly one seed writer at a time. Its
-   Console log reports file verification and the published model-set ID.
-   After it succeeds the same container starts ComfyUI. Keep `WAN_MODE=serve`
-   for routine rentals.
+3. Leave `WAN_MODE=seed` on every rental. On the first launch, the
+   entrypoint downloads missing models, verifies them and writes the
+   completion manifest. It then starts ComfyUI automatically. Use one Pod that
+   can seed this volume at a time until the Console reports publication. The
+   first seed transfers 36.82 GB of models, then writes and verifies them
+   on the volume, so allow extra time for that first launch.
 4. In the Pod's **Connect → HTTP Services**, open port **8888** once the log says
    the workflow nodes are ready. Sign in with username **`wan`** and the
    browser secret. The stock editor opens with the canonical workflow in the
@@ -104,13 +110,12 @@ because this mount does not provide atomic rename or safe append. The uploader
 verifies the local file and re-reads the destination SHA-256 before publishing
 `complete.json` last. It does not promote an incomplete set.
 
-If a seed fails, retain the Console log and relaunch in seed mode only within
-the approved budget. An unrecognized or malformed marker requires inspection.
-A successful rerun against a published set only checks metadata. Normal
-`serve` mode checks the baked manifest, exact paths and file sizes, and never
-reads all model bytes for integrity or downloads any models. Reserve integrity
-checks for seeding and deliberate repairs. The primary model copy stays on the
-Global Volume. The local container holds software, runtime logs and output.
+If a seed fails, retain the Console log and retry with the same volume and
+template. An unrecognized or malformed marker requires inspection.
+On every later launch, `seed` mode recognizes the published manifest and
+checks only its contents and the expected file sizes. It does not hash weights,
+download them again or reinstall packages. The primary model copy stays on
+the Global Volume. The local container holds software, runtime logs and output.
 [Global Volume filesystem details and request pricing](https://docs.runpod.io/storage/globalvolume/overview)
 
 ### Later validation
@@ -132,7 +137,6 @@ queue executes the workflow again. Keep the workflow and input fixed.
 Use the Console for model-load and execution timings and download each output
 to check frame count, playback, and duration. Capture peak system RAM and VRAM,
 wall-clock time from Deploy to browser, and the timing of both generations.
-Then exercise a cold routine `serve` startup to measure the under-five-minute
+Then exercise a cold routine `seed` startup on the completed model set to measure the under-five-minute
 target without the validation checks. A repeat on another data center with the
-same volume demonstrates portability. GPU generation must be approved and run
-manually through the browser.
+same volume demonstrates portability. Queue generations yourself in the browser.
