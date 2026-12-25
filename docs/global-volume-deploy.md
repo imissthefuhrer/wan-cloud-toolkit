@@ -7,20 +7,20 @@ explains the pinned stack.
 ## Private template settings
 
 Open the [Runpod template creation page](https://docs.runpod.io/pods/templates/create-custom-template)
-and create a private GPU Pod template with these values.
+to review the settings of the existing private template `h092gwdlgt`.
 
 | Field | Value |
 | --- | --- |
-| Name | `Wan 2.2 Global Volume experiment` |
+| Name | `WAN 2.2 Global` |
 | Template type | GPU Pod, private |
-| Container image | `ghcr.io/imissthefuhrer/wan-cloud-toolkit-global@sha256:c85c8b0b269a0793c615900325955d94ce563247100e5732c446bf43f3a1f715` |
+| Container image | `ghcr.io/imissthefuhrer/wan-cloud-toolkit-global@sha256:bd20b301ef9c86c9b48df2995a29732a1a62e288fc10da3c15092c0c0ad4838d` |
 | Registry authentication | None. The GHCR image is public. |
 | Container start command / entrypoint override | Empty. Use the image entrypoint. |
 | Container disk | 100 GB |
 | Volume disk | None / 0 GB |
 | Regional network volume | None |
 | HTTP ports | `8888` |
-| TCP ports, SSH and Jupyter | None / disabled |
+| TCP ports | `22` (image starts SSH). RunPod SSH launcher and Jupyter disabled |
 | `WAN_BROWSER_PASSWORD` | `{{ RUNPOD_SECRET_wan_browser_password }}` referencing a Runpod Secret with a unique password of 20–72 ASCII characters. |
 | `WAN_MODE` | `seed`. Keep this value on first and subsequent launches. |
 
@@ -36,8 +36,8 @@ password-protected. Before deploying, create a Runpod Secret named
 secret reference exactly as shown above.
 
 Published Linux amd64 version:
-`ghcr.io/imissthefuhrer/wan-cloud-toolkit-global:git-79f9d1f80000f8a53d99c184bba9a9462ae31926-50648076688-1`.
-[GitHub Actions build 50648076688](https://github.com/imissthefuhrer/wan-cloud-toolkit/actions/runs/50648076688)
+`ghcr.io/imissthefuhrer/wan-cloud-toolkit-global:git-05b77695c9c622741ca50fe25835e2b76978fa46-51744110220-1`.
+[GitHub Actions build 51744110220](https://github.com/imissthefuhrer/wan-cloud-toolkit/actions/runs/51744110220)
 verified the registry manifest by digest after publishing. The image builds
 passed the pinned dependency and diffusers checks. With networking disabled,
 the CPU container passed the real ComfyUI startup, canonical workflow node,
@@ -97,6 +97,18 @@ No local Docker build or SSH tunnel is required.
    workstation before stopping the Pod. No terminal is required for browser
    use, seeding, or normal startup. Browser auth fronts the API and WebSocket
    as well as the editor.
+
+### Logs and emergency access
+
+Select a public IP for direct SSH. Under Pods → Logs, use System for image pulls
+and Container for startup. Check for [SSH] and compare the host fingerprint
+before accepting the key in Connect → SSH over exposed TCP. Use the mapped
+external port and the local private key matching your RunPod account key.
+The image reads PUBLIC_KEY at boot. Missing keys produce a warning and allow
+normal startup. Watch for [READY] COMFYUI READY before opening HTTP 8888.
+[FAILED] identifies the stage. [RECOVERY] means SSH is available while the
+application is down and the Pod continues billing. Inspect /var/lib/wan/comfy.log
+if ComfyUI reached startup.
 
 ### Seeding and restart behavior
 
