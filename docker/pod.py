@@ -26,9 +26,53 @@ SET_ID = hashlib.sha256(MANIFEST).hexdigest()
 MODELSET = VOLUME / "modelsets" / SET_ID
 
 
+START = time.monotonic()
+stage = "boot"
+
+
+def report(name, message):
+    global stage
+    stage = name
+    print(f"[WAN +{time.monotonic()-START:.1f}s] [{name}] {message}", flush=True)
+
+
+def start_ssh():
+    keys = os.environ.pop("PUBLIC_KEY", "").strip()
+    if not keys:
+        report("SSH", "No RunPod PUBLIC_KEY supplied. Continuing without direct SSH")
+        return None
+    directory = Path("/run/wan-ssh")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    Path("/run/sshd").mkdir(mode=0o755, exist_ok=True)
+    authorized = directory / "authorized_keys"
+    authorized.write_text(keys + "\n")
+    authorized.chmod(0o600)
+    subprocess.run(["ssh-keygen", "-l", "-f", str(authorized)], check=True,
+                   stdout=subprocess.DEVNULL, timeout=5)
+    host = directory / "host"
+    if not host.exists():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host)],
+                       check=True, timeout=5)
+    args = ["/usr/sbin/sshd", "-f", "/dev/null", "-h", str(host),
+            "-o", "AuthorizedKeysFile=" + str(authorized), "-o", "UsePAM=yes",
+            "-o", "PermitRootLogin prohibit-password", "-o", "AllowUsers root",
+            "-o", "AuthenticationMethods publickey", "-o", "PasswordAuthentication no",
+            "-o", "KbdInteractiveAuthentication no", "-o", "Subsystem sftp internal-sftp"]
+    subprocess.run(args + ["-t"], check=True, timeout=5)
+    daemon = subprocess.Popen(args + ["-D", "-e"], env={"PATH": os.environ["PATH"]})
+    try:
+        daemon.wait(timeout=0.3)
+    except subprocess.TimeoutExpired:
+        report("SSH", "Key-only root SSH started on TCP 22. Host fingerprint follows")
+        subprocess.run(["ssh-keygen", "-lf", str(host) + ".pub"], timeout=5)
+        return daemon
+    raise RuntimeError(f"sshd exited with status {daemon.returncode}")
+
+
 def require_mount():
     # Check the exact mount, rather than the filesystem containing the directory.
-    subprocess.run(["mountpoint", "-q", str(VOLUME)], check=True)
+    if subprocess.run(["mountpoint", "-q", str(VOLUME)]).returncode:
+        raise RuntimeError(f"Attach Wan-Models at {VOLUME} before seeding")
     if VOLUME.is_symlink():
         raise RuntimeError("Expected a dedicated mount at /mnt/wan-models")
 
@@ -77,7 +121,8 @@ def seed():
         owner.write_bytes(MANIFEST)
 
     staging = STATE / "downloads" / SET_ID
-    for model in MODELS:
+    for index, model in enumerate(MODELS, 1):
+        report("model", f"{index}/{len(MODELS)} checking {model['path']} ({model['bytes']} bytes)")
         destination = MODELSET / model["path"]
         if verified_file(destination, model):
             print(f"Already verified on volume: {model['path']}")
@@ -89,6 +134,7 @@ def seed():
             if (sha, size) != (model["sha256"], model["bytes"]):
                 raise RuntimeError(f"Upstream metadata changed: {model['path']}")
             for attempt in range(3):
+                report("download", f"{local.name} attempt {attempt+1}/3")
                 result = subprocess.run(["bash", str(TOOLS / "docker/seed-file.sh"), model["url"], str(local)])
                 if result.returncode == 0:
                     break
@@ -102,8 +148,10 @@ def seed():
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.is_symlink() or (destination.exists() and not destination.is_file()):
             raise RuntimeError(f"Refusing to replace unexpected destination: {destination}")
+        report("upload", f"Copying {local.name} to {VOLUME}")
         with local.open("rb") as source, destination.open("wb") as output:
             shutil.copyfileobj(source, output, length=8 * 1024 * 1024)
+        report("SHA-256", f"Reading back {destination.name}")
         if not verified_file(destination, model):
             raise RuntimeError(f"Copied model verification failed: {model['path']}")
         print(f"Verified model on Global Volume: {model['path']}")
@@ -170,6 +218,7 @@ def verify_gpu_stack():
 
 def serve(mode):
     os.umask(0o077)
+    report("auth", "Configuring browser authentication")
     proxy_password()
     runtime_paths()
     ready = STATE / "ready"
@@ -184,11 +233,14 @@ def serve(mode):
     log_path = STATE / "comfy.log"
     try:
         proxy = spawn(["nginx", "-c", str(TOOLS / "docker/nginx.conf"), "-g", "daemon off;"])
+        report("storage", "Checking Wan-Models at /mnt/wan-models")
         require_mount()
         if mode == "seed":
+            report("seed", "Checking published model set")
             seed()
         check_models(MODELSET)
         paths = local_paths(MODELSET)
+        report("GPU", "Checking NVIDIA driver and GPU compatibility")
         gpu = subprocess.check_output(["nvidia-smi", "--query-gpu=name,compute_cap,memory.total",
                                        "--format=csv,noheader,nounits"], text=True)
         if not gpu.strip() or any(float(line.split(",")[1]) >= 10 for line in gpu.splitlines()):
@@ -200,6 +252,7 @@ def serve(mode):
             verify_gpu_stack()
             extra.append("--cache-none")
         with log_path.open("wb") as output, log_path.open(errors="replace") as log:
+            report("ComfyUI", "Starting ComfyUI and checking workflow nodes (300s timeout)")
             app = spawn(app_command(*extra), cwd=COMFY, stdout=output, stderr=subprocess.STDOUT)
             deadline = time.monotonic() + 300
             last = "ComfyUI is initializing"
@@ -209,6 +262,7 @@ def serve(mode):
                     if problem := import_failure(line):
                         raise RuntimeError(problem)
                 if (code := app.poll()) is not None:
+                    print(log.read(), end="")
                     raise RuntimeError(f"ComfyUI exited with status {code}")
                 if (code := proxy.poll()) is not None:
                     raise RuntimeError(f"Browser proxy exited with status {code}")
@@ -219,7 +273,7 @@ def serve(mode):
                         last = str(error)
                     else:
                         ready.touch()
-                        print("ComfyUI workflow nodes are ready on authenticated port 8888")
+                        report("READY", "COMFYUI READY | workflow nodes verified | authenticated HTTP 8888")
                     if not ready.exists() and time.monotonic() >= deadline:
                         raise RuntimeError(f"ComfyUI readiness timed out: {last}")
                 time.sleep(1)
@@ -239,12 +293,31 @@ def stop(_signal, _frame):
     raise SystemExit(0)
 
 
-if __name__ == "__main__":
+def main():
+    os.dup2(1, 2)
     signal.signal(signal.SIGTERM, stop)
-    mode = os.environ.get("WAN_MODE", "serve")
-    if mode not in {"serve", "seed", "validate"}:
-        sys.exit("WAN_MODE must be serve, seed or validate")
     try:
+        ssh = start_ssh()
+    except Exception as error:
+        report("SSH WARNING", f"{error}. Check RunPod public keys. Continuing without SSH")
+        ssh = None
+    try:
+        mode = os.environ.get("WAN_MODE", "serve")
+        if mode not in {"serve", "seed", "validate"}:
+            raise RuntimeError("WAN_MODE must be serve, seed or validate")
         serve(mode)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        sys.exit(str(error))
+    except Exception as error:
+        report("FAILED", f"{stage} failed ({type(error).__name__}) {error}. "
+               "Check preceding logs, disk space and /var/lib/wan/comfy.log if present")
+        if ssh and ssh.poll() is None:
+            report("RECOVERY", "Application offline. SSH remains available. Pod still bills until stopped")
+            ssh.wait()
+        return 1
+    finally:
+        if ssh and ssh.poll() is None:
+            ssh.terminate()
+            ssh.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

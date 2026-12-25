@@ -41,6 +41,7 @@ jobs:
           docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$ref" .
       - name: Test image on CPU
         run: |
+          docker run --rm --network none --entrypoint /opt/wan/ComfyUI/venv/bin/python "$REF" /opt/wan/toolkit/docker/ssh-smoke.py
           docker run --rm --network none --entrypoint /opt/wan/ComfyUI/venv/bin/python "$REF" /opt/wan/toolkit/docker/cpu-smoke.py
       - name: Publish and record registry digest
         env:
